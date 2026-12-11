@@ -409,9 +409,10 @@ namespace ShihabShieldVpn.Services
                     effectiveProtocol = ShihabVpnProtocol.OpenVpn;
                 }
 
-                if (effectiveProtocol == ShihabVpnProtocol.HttpSystemProxy)
+                if (effectiveProtocol == ShihabVpnProtocol.HttpSystemProxy ||
+                    effectiveProtocol == ShihabVpnProtocol.Socks5SystemProxy)
                 {
-                    return ConnectShihabSystemProxyInternal(targetNode, cfg, progressStatusCallback, ct, totalSw);
+                    return ConnectShihabSystemProxyInternal(targetNode, fallbackCandidates, cfg, progressStatusCallback, ct, totalSw);
                 }
 
                 if (effectiveProtocol == ShihabVpnProtocol.OpenVpn)
@@ -554,79 +555,148 @@ namespace ShihabShieldVpn.Services
         }
 
         private ShihabResult<ShihabVpnServerNode> ConnectShihabSystemProxyInternal(
-            ShihabVpnServerNode node,
+            ShihabVpnServerNode primaryNode,
+            IReadOnlyList<ShihabVpnServerNode> fallbackCandidates,
             ShihabAppConfig cfg,
             Action<string> progressCallback,
             CancellationToken ct,
             Stopwatch sw)
         {
-            string host = node.BareSstpHost;
-            int port = node.Port > 0 ? node.Port : 8080;
-            if (string.IsNullOrWhiteSpace(host))
+            List<ShihabVpnServerNode> candidates = new List<ShihabVpnServerNode>();
+            candidates.Add(primaryNode);
+
+            if (primaryNode.SourceKind == ShihabServerSourceKind.PublicOpenRelay &&
+                fallbackCandidates != null &&
+                fallbackCandidates.Count > 0)
             {
-                return ShihabResult<ShihabVpnServerNode>.Fail("PROXY_HOST_EMPTY", "Proxy server hostname is empty.", sw.ElapsedMilliseconds);
-            }
-
-            if (progressCallback != null)
-            {
-                progressCallback(string.Format("Probing proxy gateway {0}:{1}...", host, port));
-            }
-
-            int rttMs;
-            if (!ShihabPublicRelayService.ProbeSingleTcpPort(host, port, 4000, out rttMs))
-            {
-                return ShihabResult<ShihabVpnServerNode>.Fail(
-                    "PROXY_UNREACHABLE",
-                    string.Format("Custom proxy {0}:{1} did not accept TCP connection.", host, port),
-                    sw.ElapsedMilliseconds);
-            }
-
-            if (ct.IsCancellationRequested)
-            {
-                return ShihabResult<ShihabVpnServerNode>.Fail("CANCELLED", "Proxy connection cancelled.", sw.ElapsedMilliseconds);
-            }
-
-            node.PingMs = rttMs > 0 ? rttMs : 20;
-            bool useTlsUpstream = string.Equals(node.RawConfigProfile, "https", StringComparison.OrdinalIgnoreCase);
-            string plainPass = ShihabConfigService.UnprotectShihabSecret(node.EncryptedPassword);
-
-            StopShihabSystemProxyTunnel();
-
-            ShihabLocalAuthProxyBridge bridge = new ShihabLocalAuthProxyBridge(
-                host,
-                port,
-                useTlsUpstream,
-                node.Username,
-                plainPass);
-
-            try
-            {
-                bridge.StartShihabBridge();
-                ApplyWinInetSystemProxy("127.0.0.1:" + bridge.LocalListenPort.ToString(CultureInfo.InvariantCulture), cfg);
-
-                lock (_procLock)
+                bool explicitPinned = cfg != null && !cfg.AutoSelectFastest && !string.IsNullOrWhiteSpace(cfg.SelectedServerId);
+                if (!explicitPinned)
                 {
-                    _localProxyBridge = bridge;
-                    _activeProxyConfigRef = cfg;
+                    List<ShihabVpnServerNode> sameCountryProxies = new List<ShihabVpnServerNode>();
+                    for (int i = 0; i < fallbackCandidates.Count; i++)
+                    {
+                        ShihabVpnServerNode fb = fallbackCandidates[i];
+                        if (fb == null) continue;
+                        if (fb.Protocol != ShihabVpnProtocol.HttpSystemProxy && fb.Protocol != ShihabVpnProtocol.Socks5SystemProxy) continue;
+                        if (!string.Equals(fb.CountryShort, primaryNode.CountryShort, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.Equals(fb.Id, primaryNode.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (ShihabPublicRelayService.IsNodeKnownMisgeolocated(fb)) continue;
+                        sameCountryProxies.Add(fb);
+                    }
+                    ShihabPublicRelayService.SortShihabRelays(sameCountryProxies);
+                    List<ShihabVpnServerNode> ordered = ShihabPublicRelayService.OrderCandidatesForShihabRotation(sameCountryProxies, cfg, primaryNode.CountryShort);
+                    for (int i = 0; i < ordered.Count && candidates.Count < 6; i++)
+                    {
+                        if (!ContainsNodeId(candidates, ordered[i].Id))
+                        {
+                            candidates.Add(ordered[i]);
+                        }
+                    }
+                }
+            }
+
+            string lastErr = "Proxy gateway did not accept connection.";
+            for (int idx = 0; idx < candidates.Count; idx++)
+            {
+                if (ct.IsCancellationRequested)
+                {
+                    return ShihabResult<ShihabVpnServerNode>.Fail("CANCELLED", "Proxy connection cancelled.", sw.ElapsedMilliseconds);
                 }
 
-                if (_shihabConfigService != null && cfg != null)
+                ShihabVpnServerNode node = candidates[idx];
+                bool isSocks5 = node.Protocol == ShihabVpnProtocol.Socks5SystemProxy;
+                string host = node.BareSstpHost;
+                int port = node.Port > 0 ? node.Port : (isSocks5 ? 1080 : 8080);
+                if (string.IsNullOrWhiteSpace(host))
                 {
-                    _shihabConfigService.SaveShihabConfig(cfg);
+                    lastErr = "Proxy server hostname is empty.";
+                    continue;
                 }
 
-                sw.Stop();
-                return ShihabResult<ShihabVpnServerNode>.Ok(node, sw.ElapsedMilliseconds);
-            }
-            catch (Exception ex)
-            {
-                bridge.Dispose();
-                if (cfg != null)
+                if (progressCallback != null)
                 {
-                    RestoreWinInetProxyFromConfig(cfg);
+                    progressCallback(string.Format(
+                        "Probing {0} gateway {1}:{2} [{3}/{4}]...",
+                        isSocks5 ? "SOCKS5" : "HTTP/S",
+                        host,
+                        port,
+                        idx + 1,
+                        candidates.Count));
                 }
-                return ShihabResult<ShihabVpnServerNode>.Fail("PROXY_ARM_FAILED", ex.Message, sw.ElapsedMilliseconds);
+
+                int rttMs;
+                bool reachable = isSocks5
+                    ? ShihabLocalAuthProxyBridge.ProbeSocks5Upstream(host, port, 3500, out rttMs)
+                    : ShihabPublicRelayService.ProbeSingleTcpPort(host, port, 3500, out rttMs);
+
+                if (!reachable)
+                {
+                    lastErr = string.Format(
+                        "{0} proxy {1}:{2} did not complete handshake.",
+                        isSocks5 ? "SOCKS5" : "HTTP/S",
+                        host,
+                        port);
+                    continue;
+                }
+
+                if (ct.IsCancellationRequested)
+                {
+                    return ShihabResult<ShihabVpnServerNode>.Fail("CANCELLED", "Proxy connection cancelled.", sw.ElapsedMilliseconds);
+                }
+
+                node.PingMs = rttMs > 0 ? rttMs : 20;
+                node.WasProbed = true;
+                node.IsLocallyProbed = true;
+                node.IsTcp443Reachable = true;
+
+                bool useTlsUpstream = !isSocks5 && string.Equals(node.RawConfigProfile, "https", StringComparison.OrdinalIgnoreCase);
+                string plainPass = ShihabConfigService.UnprotectShihabSecret(node.EncryptedPassword);
+
+                StopShihabSystemProxyTunnel();
+
+                ShihabLocalAuthProxyBridge bridge = new ShihabLocalAuthProxyBridge(
+                    host,
+                    port,
+                    useTlsUpstream,
+                    isSocks5,
+                    node.Username,
+                    plainPass);
+
+                try
+                {
+                    bridge.StartShihabBridge();
+                    ApplyWinInetSystemProxy("127.0.0.1:" + bridge.LocalListenPort.ToString(CultureInfo.InvariantCulture), cfg);
+
+                    lock (_procLock)
+                    {
+                        _localProxyBridge = bridge;
+                        _activeProxyConfigRef = cfg;
+                    }
+
+                    if (node.SourceKind == ShihabServerSourceKind.PublicOpenRelay && cfg != null)
+                    {
+                        ShihabPublicRelayService.RecordShihabRecentHost(cfg, node.CountryShort, node.BareSstpHost);
+                    }
+                    if (_shihabConfigService != null && cfg != null)
+                    {
+                        _shihabConfigService.SaveShihabConfig(cfg);
+                    }
+
+                    sw.Stop();
+                    return ShihabResult<ShihabVpnServerNode>.Ok(node, sw.ElapsedMilliseconds);
+                }
+                catch (Exception ex)
+                {
+                    bridge.Dispose();
+                    if (cfg != null)
+                    {
+                        RestoreWinInetProxyFromConfig(cfg);
+                    }
+                    return ShihabResult<ShihabVpnServerNode>.Fail("PROXY_ARM_FAILED", ex.Message, sw.ElapsedMilliseconds);
+                }
             }
+
+            return ShihabResult<ShihabVpnServerNode>.Fail("PROXY_UNREACHABLE", lastErr, sw.ElapsedMilliseconds);
         }
 
         private static void ApplyWinInetSystemProxy(string loopbackEndpoint, ShihabAppConfig cfg)
@@ -952,7 +1022,11 @@ namespace ShihabShieldVpn.Services
                 List<ShihabVpnServerNode> globalSorted = new List<ShihabVpnServerNode>(allRelays.Count);
                 for (int i = 0; i < allRelays.Count; i++)
                 {
-                    if (allRelays[i] != null) globalSorted.Add(allRelays[i]);
+                    ShihabVpnServerNode r = allRelays[i];
+                    if (r == null) continue;
+                    if (r.Protocol == ShihabVpnProtocol.HttpSystemProxy || r.Protocol == ShihabVpnProtocol.Socks5SystemProxy) continue;
+                    if (ShihabPublicRelayService.IsNodeKnownMisgeolocated(r)) continue;
+                    globalSorted.Add(r);
                 }
                 ShihabPublicRelayService.SortShihabRelays(globalSorted);
 
@@ -960,7 +1034,7 @@ namespace ShihabShieldVpn.Services
                 for (int i = 0; i < globalSorted.Count && result.Count < 20; i++)
                 {
                     ShihabVpnServerNode cand = globalSorted[i];
-                    string cc = cand.CountryShort ?? "GL";
+                    string cc = cand.CountryShort ?? "ZZ";
                     int used;
                     if (!perCountryCount.TryGetValue(cc, out used)) used = 0;
                     if (used >= 3) continue;
@@ -971,9 +1045,13 @@ namespace ShihabShieldVpn.Services
                     }
                 }
 
-                if (!ContainsNodeId(result, primary.Id))
+                if (!ContainsNodeId(result, primary.Id) && !ShihabPublicRelayService.IsNodeKnownMisgeolocated(primary))
                 {
                     result.Insert(0, primary);
+                }
+                if (result.Count == 0)
+                {
+                    result.Add(primary);
                 }
                 return result;
             }
@@ -983,6 +1061,7 @@ namespace ShihabShieldVpn.Services
             {
                 ShihabVpnServerNode cand = allRelays[i];
                 if (cand == null) continue;
+                if (cand.Protocol == ShihabVpnProtocol.HttpSystemProxy || cand.Protocol == ShihabVpnProtocol.Socks5SystemProxy) continue;
                 if (explicitPinnedNode && string.Equals(cand.Id, primary.Id, StringComparison.OrdinalIgnoreCase)) continue;
                 if (string.Equals(cand.CountryShort, primary.CountryShort, StringComparison.OrdinalIgnoreCase))
                 {
@@ -1011,7 +1090,14 @@ namespace ShihabShieldVpn.Services
 
             if (!ContainsNodeId(result, primary.Id))
             {
-                result.Insert(0, primary);
+                if (ShihabPublicRelayService.IsNodeKnownMisgeolocated(primary) && result.Count > 0)
+                {
+                    result.Add(primary);
+                }
+                else
+                {
+                    result.Insert(0, primary);
+                }
             }
 
             return result;

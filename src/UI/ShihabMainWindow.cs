@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
@@ -59,6 +61,14 @@ namespace ShihabShieldVpn.UI
         private TextBlock _headerStatusPillText;
         private Border _headerStatusPillBorder;
         private Border _pinToolbarBtn;
+        private Border _themeToolbarBtn;
+        private TextBlock _themeToolbarGlyph;
+        private Border _routeOriginFlagHost;
+        private TextBlock _routeOriginText;
+        private TextBlock _routeArrowText;
+        private Border _routeExitFlagHost;
+        private TextBlock _routeExitText;
+        private TextBlock _routeLocalClockText;
         private Border _virtualFlagContainer;
         private TextBlock _virtualLocationTitleText;
         private TextBlock _virtualLocationSubText;
@@ -136,8 +146,10 @@ namespace ShihabShieldVpn.UI
         private readonly Dictionary<string, Button> _logFilterButtons = new Dictionary<string, Button>(StringComparer.OrdinalIgnoreCase);
 
         // Settings View Controls
+        private ComboBox _cmbThemeMode;
         private CheckBox _chkDynamicIpRotation;
         private CheckBox _chkExtendedCatalog;
+        private CheckBox _chkEnableProxyFeeds;
         private CheckBox _chkAutoReconnectKs;
         private CheckBox _chkStrictFirewallKs;
         private ComboBox _cmbDnsPreset;
@@ -147,6 +159,21 @@ namespace ShihabShieldVpn.UI
         private CheckBox _chkMinimizeTray;
         private CheckBox _chkAutoConnectStartup;
         private CheckBox _chkDisconnectOnExit;
+        private Button _btnSettingsCheckUpdates;
+        private TextBlock _txtSettingsUpdateStatus;
+        private Button _btnAboutCheckUpdates;
+        private TextBlock _txtAboutUpdateStatus;
+        private bool _shihabUpdateCheckRunning;
+        private bool _suppressThemeComboEvent;
+
+        private static readonly Regex Ipv4HighlightRegex = new Regex(
+            @"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d{1,5})?\b",
+            RegexOptions.Compiled);
+
+        private bool IsLightTheme()
+        {
+            return _shihabConfig != null && string.Equals(_shihabConfig.ThemeMode, "light", StringComparison.OrdinalIgnoreCase);
+        }
 
         public ShihabMainWindow(
             ShihabConfigService configService,
@@ -168,7 +195,7 @@ namespace ShihabShieldVpn.UI
 
             Title = "MASTER VPN PRO";
             Width = 852;
-            Height = 592;
+            Height = 616;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
@@ -177,8 +204,81 @@ namespace ShihabShieldVpn.UI
             Topmost = _shihabConfig.AlwaysOnTop;
             FontFamily = new FontFamily("Segoe UI");
 
+            PopulateThemeResources(IsLightTheme());
             BuildShihabWindowLayout();
+            ApplyShihabTheme(IsLightTheme(), false);
             BindShihabTrayEvents();
+        }
+
+        private void PopulateThemeResources(bool isLight)
+        {
+            Resources["ShihabBgWindow"] = BrushHex(isLight ? "#F1F5F9" : "#131519");
+            Resources["ShihabBgRail"] = BrushHex(isLight ? "#E2E8F0" : "#181B20");
+            Resources["ShihabBgCard"] = BrushHex(isLight ? "#FFFFFF" : "#1D2026");
+            Resources["ShihabBgCardAlt"] = BrushHex(isLight ? "#F8FAFC" : "#191C22");
+            Resources["ShihabBgInput"] = BrushHex(isLight ? "#FFFFFF" : "#14171D");
+            Resources["ShihabBgPill"] = BrushHex(isLight ? "#E2E8F0" : "#242A35");
+            Resources["ShihabBgLogPanel"] = BrushHex(isLight ? "#F8FAFC" : "#15181E");
+            Resources["ShihabBorder"] = BrushHex(isLight ? "#CBD5E1" : "#282D37");
+            Resources["ShihabBorderRail"] = BrushHex(isLight ? "#CBD5E1" : "#242932");
+            Resources["ShihabBorderInput"] = BrushHex(isLight ? "#94A3B8" : "#2E3542");
+            Resources["ShihabTextPrimary"] = BrushHex(isLight ? "#0F172A" : "#FFFFFF");
+            Resources["ShihabTextSecondary"] = BrushHex(isLight ? "#334155" : "#C4CCD8");
+            Resources["ShihabTextMuted"] = BrushHex(isLight ? "#64748B" : "#8E96A4");
+            Resources["ShihabAccent"] = BrushHex(isLight ? "#0284C7" : "#38BDF8");
+            Resources["ShihabBarTrack"] = BrushHex(isLight ? "#E2E8F0" : "#2B303A");
+        }
+
+        private void ApplyShihabTheme(bool isLight, bool persistConfig)
+        {
+            if (_shihabConfig != null)
+            {
+                _shihabConfig.ThemeMode = isLight ? "light" : "dark";
+                if (persistConfig)
+                {
+                    _shihabConfigService.SaveShihabConfig(_shihabConfig);
+                }
+            }
+
+            PopulateThemeResources(isLight);
+
+            if (_themeToolbarGlyph != null)
+            {
+                _themeToolbarGlyph.Text = isLight ? "☾" : "☀";
+            }
+            if (_themeToolbarBtn != null)
+            {
+                _themeToolbarBtn.ToolTip = isLight ? "Switch to Dark Cyber Glass Theme" : "Switch to Light Cyber Glass Theme";
+            }
+            if (_cmbThemeMode != null)
+            {
+                _suppressThemeComboEvent = true;
+                _cmbThemeMode.SelectedIndex = isLight ? 1 : 0;
+                _suppressThemeComboEvent = false;
+            }
+
+            Style comboStyle = GetThemeComboStyle(isLight);
+            if (_privProtoCombo != null) _privProtoCombo.Style = comboStyle;
+            if (_cmbDnsPreset != null) _cmbDnsPreset.Style = comboStyle;
+            if (_cmbPublicProto != null) _cmbPublicProto.Style = comboStyle;
+            if (_cmbThemeMode != null) _cmbThemeMode.Style = comboStyle;
+
+            if (_worldMapControl != null)
+            {
+                _worldMapControl.SetShihabLightTheme(isLight);
+            }
+            if (_dailyChartControl != null)
+            {
+                _dailyChartControl.SetShihabLightTheme(isLight);
+            }
+
+            SelectShihabNavTab(_activeNavIndex);
+            UpdateCameraModePillsVisual();
+            UpdateRegionAndSpeedFilterVisuals();
+            SetServerBrowserMode(_serverBrowserMode);
+            SetDiagSubTab(_diagSubTabMode);
+            RebuildEngineLogsVisual();
+            RefreshAllShihabViews();
         }
 
         public void InitializeShihabRuntime(bool isPreviewCapture = false)
@@ -208,11 +308,13 @@ namespace ShihabShieldVpn.UI
                 AppendShihabEngineLog(
                     "SYSTEM",
                     string.Format(
-                        "MASTER VPN PRO v1.3.1 initialized • Dynamic IP Rotation={0} • Extended Pool={1}",
+                        "MASTER VPN PRO v1.4.0 initialized • Theme={0} • Dynamic IP Rotation={1} • Proxy Feeds={2}",
+                        _shihabConfig.ThemeMode.ToUpperInvariant(),
                         _shihabConfig.DynamicIpRotation ? "ACTIVE" : "STICKY",
-                        _shihabConfig.ShowExtendedCatalog ? "ON" : "COMPACT"));
+                        _shihabConfig.EnableProxyRelayFeeds ? "ON" : "OFF"));
             }
 
+            UpdateGlobeCountryMarkers();
             RefreshAllShihabViews();
 
             _shihabUiTimer = new DispatcherTimer();
@@ -243,8 +345,8 @@ namespace ShihabShieldVpn.UI
             Border outerFrame = new Border();
             outerFrame.Margin = new Thickness(8);
             outerFrame.CornerRadius = new CornerRadius(10);
-            outerFrame.Background = BrushHex("#131519");
-            outerFrame.BorderBrush = BrushHex("#282D36");
+            outerFrame.SetResourceReference(Border.BackgroundProperty, "ShihabBgWindow");
+            outerFrame.SetResourceReference(Border.BorderBrushProperty, "ShihabBorder");
             outerFrame.BorderThickness = new Thickness(1);
             outerFrame.Effect = new DropShadowEffect
             {
@@ -306,8 +408,8 @@ namespace ShihabShieldVpn.UI
         private Border BuildShihabLeftNavigationRail()
         {
             Border rail = new Border();
-            rail.Background = BrushHex("#181B20");
-            rail.BorderBrush = BrushHex("#242932");
+            rail.SetResourceReference(Border.BackgroundProperty, "ShihabBgRail");
+            rail.SetResourceReference(Border.BorderBrushProperty, "ShihabBorderRail");
             rail.BorderThickness = new Thickness(0, 0, 1, 0);
             rail.CornerRadius = new CornerRadius(10, 0, 0, 10);
 
@@ -386,7 +488,7 @@ namespace ShihabShieldVpn.UI
             indicator.Width = 3;
             indicator.Height = 24;
             indicator.CornerRadius = new CornerRadius(0, 2, 2, 0);
-            indicator.Background = Brushes.White;
+            indicator.SetResourceReference(Border.BackgroundProperty, "ShihabAccent");
             indicator.HorizontalAlignment = HorizontalAlignment.Left;
             indicator.Visibility = Visibility.Hidden;
             _navIndicatorBars.Add(indicator);
@@ -413,7 +515,7 @@ namespace ShihabShieldVpn.UI
             {
                 if (_activeNavIndex != tabIndex)
                 {
-                    row.Background = BrushHex("#20242B");
+                    row.Background = BrushHex(IsLightTheme() ? "#CBD5E1" : "#20242B");
                 }
             };
             row.MouseLeave += delegate
@@ -431,6 +533,7 @@ namespace ShihabShieldVpn.UI
         private void SelectShihabNavTab(int index)
         {
             _activeNavIndex = index;
+            bool isLight = IsLightTheme();
             for (int i = 0; i < _tabViews.Count; i++)
             {
                 bool active = (i == index);
@@ -441,7 +544,9 @@ namespace ShihabShieldVpn.UI
                 }
                 if (i < _navIcons.Count)
                 {
-                    _navIcons[i].Stroke = active ? Brushes.White : BrushHex("#8E96A4");
+                    _navIcons[i].Stroke = active
+                        ? BrushHex(isLight ? "#0F172A" : "#FFFFFF")
+                        : BrushHex(isLight ? "#64748B" : "#8E96A4");
                 }
             }
 
@@ -498,24 +603,33 @@ namespace ShihabShieldVpn.UI
             titleBold.Text = "MASTER VPN ";
             titleBold.FontSize = 15.5;
             titleBold.FontWeight = FontWeights.Bold;
-            titleBold.Foreground = Brushes.White;
+            titleBold.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
 
             TextBlock titleSub = new TextBlock();
             titleSub.Text = "PRO";
             titleSub.FontSize = 15.0;
             titleSub.FontWeight = FontWeights.SemiBold;
-            titleSub.Foreground = BrushHex("#38BDF8");
+            titleSub.SetResourceReference(TextBlock.ForegroundProperty, "ShihabAccent");
 
             centerBrand.Children.Add(titleBold);
             centerBrand.Children.Add(titleSub);
             Grid.SetColumn(centerBrand, 1);
             g.Children.Add(centerBrand);
 
-            // Right: Pin + Small 'i' Developer Info Button + Minimize + Close
+            // Right: Theme Toggle + Pin + Refresh + Small 'i' Developer Info Button + Minimize + Close
             StackPanel rightControls = new StackPanel();
             rightControls.Orientation = Orientation.Horizontal;
             rightControls.HorizontalAlignment = HorizontalAlignment.Right;
             rightControls.VerticalAlignment = VerticalAlignment.Center;
+
+            _themeToolbarBtn = CreateHeaderIconButton(IsLightTheme() ? "☾" : "☀", "Toggle Dark / Light Theme", false);
+            _themeToolbarGlyph = _themeToolbarBtn.Child as TextBlock;
+            _themeToolbarBtn.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                ApplyShihabTheme(!IsLightTheme(), true);
+                AppendShihabEngineLog("SYSTEM", "Switched theme to " + (_shihabConfig.ThemeMode.ToUpperInvariant()) + " Cyber Glass.");
+            };
 
             _pinToolbarBtn = CreateHeaderIconButton("📌", "Pin Always on Top", false);
             _pinToolbarBtn.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
@@ -523,7 +637,7 @@ namespace ShihabShieldVpn.UI
                 e.Handled = true;
                 _shihabConfig.AlwaysOnTop = !_shihabConfig.AlwaysOnTop;
                 Topmost = _shihabConfig.AlwaysOnTop;
-                _pinToolbarBtn.Background = _shihabConfig.AlwaysOnTop ? BrushHex("#1F3248") : Brushes.Transparent;
+                _pinToolbarBtn.Background = _shihabConfig.AlwaysOnTop ? BrushHex(IsLightTheme() ? "#BAE6FD" : "#1F3248") : Brushes.Transparent;
                 _shihabConfigService.SaveShihabConfig(_shihabConfig);
             };
 
@@ -564,6 +678,7 @@ namespace ShihabShieldVpn.UI
                 }
             };
 
+            rightControls.Children.Add(_themeToolbarBtn);
             rightControls.Children.Add(_pinToolbarBtn);
             rightControls.Children.Add(refreshBtn);
             rightControls.Children.Add(smallAboutBtn);
@@ -656,14 +771,20 @@ namespace ShihabShieldVpn.UI
         }
 
         // =====================================================================
-        // TAB 0: HOME BENTO DASHBOARD (EXACT SCREENSHOT 5-CARD LAYOUT + ORB)
+        // TAB 0: HOME BENTO DASHBOARD (ROUTE STRIP + 5-CARD LAYOUT + ORB)
         // =====================================================================
         private UIElement BuildShihabHomeDashboardView()
         {
             Grid root = new Grid();
-            root.Margin = new Thickness(24, 6, 24, 14);
+            root.Margin = new Thickness(24, 4, 24, 14);
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) });
+
+            // Crisp Origin -> Exit Route Strip + Active Country Local Clock
+            Border routeStrip = BuildOriginToExitRouteStrip();
+            Grid.SetRow(routeStrip, 0);
+            root.Children.Add(routeStrip);
 
             Grid bentoCols = new Grid();
             bentoCols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -710,7 +831,7 @@ namespace ShihabShieldVpn.UI
             Grid.SetColumn(rightCol, 2);
             bentoCols.Children.Add(rightCol);
 
-            Grid.SetRow(bentoCols, 0);
+            Grid.SetRow(bentoCols, 1);
             root.Children.Add(bentoCols);
 
             // Bottom subtle status line + developer quick link
@@ -722,7 +843,7 @@ namespace ShihabShieldVpn.UI
             _bottomBannerStatusText = new TextBlock();
             _bottomBannerStatusText.Text = "Ready • Click center shield orb to connect";
             _bottomBannerStatusText.FontSize = 11.2;
-            _bottomBannerStatusText.Foreground = BrushHex("#7F8896");
+            _bottomBannerStatusText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
             _bottomBannerStatusText.VerticalAlignment = VerticalAlignment.Bottom;
             Grid.SetColumn(_bottomBannerStatusText, 0);
             bottomFooter.Children.Add(_bottomBannerStatusText);
@@ -730,21 +851,22 @@ namespace ShihabShieldVpn.UI
             TextBlock devFooterLink = new TextBlock();
             devFooterLink.Text = "By Mehedi Hasan Shihab";
             devFooterLink.FontSize = 11.0;
-            devFooterLink.Foreground = BrushHex("#6E7785");
+            devFooterLink.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
             devFooterLink.HorizontalAlignment = HorizontalAlignment.Right;
             devFooterLink.VerticalAlignment = VerticalAlignment.Bottom;
             devFooterLink.Cursor = Cursors.Hand;
-            devFooterLink.MouseEnter += delegate { devFooterLink.Foreground = BrushHex("#38BDF8"); };
-            devFooterLink.MouseLeave += delegate { devFooterLink.Foreground = BrushHex("#6E7785"); };
+            devFooterLink.MouseEnter += delegate { devFooterLink.SetResourceReference(TextBlock.ForegroundProperty, "ShihabAccent"); };
+            devFooterLink.MouseLeave += delegate { devFooterLink.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted"); };
             devFooterLink.MouseLeftButtonDown += delegate { SelectShihabNavTab(4); };
             Grid.SetColumn(devFooterLink, 2);
             bottomFooter.Children.Add(devFooterLink);
 
-            Grid.SetRow(bottomFooter, 1);
+            Grid.SetRow(bottomFooter, 2);
             root.Children.Add(bottomFooter);
 
-            // Floating Center-Bottom Connect / Stop Circular Button (exact match to screenshot!)
+            // Floating Center-Bottom Connect / Stop Circular Button
             Grid floatingOrbContainer = BuildFloatingConnectOrb();
+            Grid.SetRow(floatingOrbContainer, 1);
             Grid.SetRowSpan(floatingOrbContainer, 2);
             floatingOrbContainer.HorizontalAlignment = HorizontalAlignment.Center;
             floatingOrbContainer.VerticalAlignment = VerticalAlignment.Bottom;
@@ -752,6 +874,86 @@ namespace ShihabShieldVpn.UI
             root.Children.Add(floatingOrbContainer);
 
             return root;
+        }
+
+        private Border BuildOriginToExitRouteStrip()
+        {
+            Border strip = new Border();
+            strip.Margin = new Thickness(0, 0, 0, 10);
+            strip.Padding = new Thickness(12, 5, 12, 5);
+            strip.CornerRadius = new CornerRadius(7);
+            strip.SetResourceReference(Border.BackgroundProperty, "ShihabBgCard");
+            strip.SetResourceReference(Border.BorderBrushProperty, "ShihabBorder");
+            strip.BorderThickness = new Thickness(1);
+
+            DockPanel dock = new DockPanel();
+
+            StackPanel routeLeft = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            _routeOriginFlagHost = new Border
+            {
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = ShihabFlagBadgeFactory.CreateCircularFlagBadge("BD", 17)
+            };
+            _routeOriginText = new TextBlock
+            {
+                Text = "Origin: Detecting ISP...",
+                FontSize = 11.2,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _routeOriginText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextSecondary");
+
+            _routeArrowText = new TextBlock
+            {
+                Text = "   ───▶   ",
+                FontSize = 11.2,
+                FontWeight = FontWeights.Bold,
+                Foreground = BrushHex("#38BDF8"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            _routeExitFlagHost = new Border
+            {
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = ShihabFlagBadgeFactory.CreateCircularFlagBadge("US", 17)
+            };
+            _routeExitText = new TextBlock
+            {
+                Text = "Exit: Standby (Auto)",
+                FontSize = 11.2,
+                FontWeight = FontWeights.Bold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _routeExitText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
+
+            routeLeft.Children.Add(_routeOriginFlagHost);
+            routeLeft.Children.Add(_routeOriginText);
+            routeLeft.Children.Add(_routeArrowText);
+            routeLeft.Children.Add(_routeExitFlagHost);
+            routeLeft.Children.Add(_routeExitText);
+
+            _routeLocalClockText = new TextBlock
+            {
+                Text = "🕒 --:-- (UTC)",
+                FontSize = 10.8,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            _routeLocalClockText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabAccent");
+            DockPanel.SetDock(_routeLocalClockText, Dock.Right);
+
+            dock.Children.Add(_routeLocalClockText);
+            dock.Children.Add(routeLeft);
+            strip.Child = dock;
+            return strip;
         }
 
         private Border BuildVirtualLocationCard()
@@ -830,7 +1032,7 @@ namespace ShihabShieldVpn.UI
             selectorRow.CornerRadius = new CornerRadius(7);
             selectorRow.Background = Brushes.Transparent;
             selectorRow.Cursor = Cursors.Hand;
-            selectorRow.MouseEnter += delegate { selectorRow.Background = BrushHex("#252932"); };
+            selectorRow.MouseEnter += delegate { selectorRow.Background = BrushHex(IsLightTheme() ? "#E2E8F0" : "#252932"); };
             selectorRow.MouseLeave += delegate { selectorRow.Background = Brushes.Transparent; };
             selectorRow.MouseLeftButtonDown += delegate { SelectShihabNavTab(1); };
 
@@ -852,12 +1054,12 @@ namespace ShihabShieldVpn.UI
             _virtualLocationTitleText.Text = "Auto";
             _virtualLocationTitleText.FontSize = 14.5;
             _virtualLocationTitleText.FontWeight = FontWeights.Bold;
-            _virtualLocationTitleText.Foreground = Brushes.White;
+            _virtualLocationTitleText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
 
             _virtualLocationSubText = new TextBlock();
             _virtualLocationSubText.Text = "Fastest Open Relay";
             _virtualLocationSubText.FontSize = 11.0;
-            _virtualLocationSubText.Foreground = BrushHex("#8A93A2");
+            _virtualLocationSubText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
             _virtualLocationSubText.TextTrimming = TextTrimming.CharacterEllipsis;
             titleStack.Children.Add(_virtualLocationTitleText);
             titleStack.Children.Add(_virtualLocationSubText);
@@ -867,7 +1069,7 @@ namespace ShihabShieldVpn.UI
             TextBlock chevron = new TextBlock();
             chevron.Text = "›";
             chevron.FontSize = 20;
-            chevron.Foreground = BrushHex("#8E96A4");
+            chevron.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
             chevron.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(chevron, 2);
             selGrid.Children.Add(chevron);
@@ -876,27 +1078,86 @@ namespace ShihabShieldVpn.UI
             DockPanel.SetDock(selectorRow, Dock.Top);
             dock.Children.Add(selectorRow);
 
-            // Interactive 3D Globe / 2D World Map Canvas
+            // Interactive 3D Globe / 2D World Map Canvas with Country Markers & Hover Tooltips
             _worldMapControl = new ShihabWorldMapControl();
             _worldMapControl.Margin = new Thickness(0, 2, 0, 0);
+            _worldMapControl.CountrySelected += delegate(string iso) { SelectCountryIsoFromGlobe(iso, false); };
+            _worldMapControl.CountryConnectRequested += delegate(string iso) { SelectCountryIsoFromGlobe(iso, true); };
             dock.Children.Add(_worldMapControl);
 
             card.Child = dock;
             return card;
         }
 
+        private void SelectCountryIsoFromGlobe(string countryIso, bool immediateConnect)
+        {
+            if (string.IsNullOrWhiteSpace(countryIso)) return;
+            string cc = countryIso.Trim().ToUpperInvariant();
+            if (cc == "UK") cc = "GB";
+
+            _shihabConfig.AutoSelectFastest = true;
+            _shihabConfig.SelectedCountryCode = cc;
+            _shihabConfig.SelectedServerId = string.Empty;
+            _shihabResolvedTarget = _shihabRelayService.ResolveBestShihabTargetNode(_shihabConfig, _shihabPublicNodes);
+            _shihabConfigService.SaveShihabConfig(_shihabConfig);
+            RefreshAllShihabViews();
+
+            if (_shihabResolvedTarget != null)
+            {
+                _bottomBannerStatusText.Text = string.Format(
+                    "Globe selected {0} ({1})",
+                    _shihabResolvedTarget.CountryLong,
+                    _shihabResolvedTarget.EffectiveDialAddress);
+            }
+
+            if (immediateConnect)
+            {
+                StartShihabConnectAsync(false);
+            }
+        }
+
+        private void UpdateGlobeCountryMarkers()
+        {
+            if (_worldMapControl == null) return;
+            List<ShihabCountryHubSummary> hubs = ShihabPublicRelayService.BuildShihabCountrySummaries(_shihabPublicNodes);
+            List<ShihabGlobeCountryMarker> markers = new List<ShihabGlobeCountryMarker>(hubs.Count);
+            for (int i = 0; i < hubs.Count && markers.Count < 55; i++)
+            {
+                ShihabCountryHubSummary h = hubs[i];
+                double lat, lon;
+                ShihabConfigParsers.ResolveShihabCountryCoordinates(h.CountryShort, out lat, out lon);
+                ShihabGlobeCountryMarker mk = new ShihabGlobeCountryMarker();
+                mk.CountryShort = h.CountryShort;
+                mk.CountryLong = h.CountryLong;
+                mk.CityName = h.CityName;
+                mk.Latitude = lat;
+                mk.Longitude = lon;
+                mk.BestPingMs = h.BestPingMs;
+                mk.ServerCount = h.TotalServers;
+                markers.Add(mk);
+            }
+            _worldMapControl.SetShihabCountryMarkers(markers);
+        }
+
         private void UpdateCameraModePillsVisual()
         {
+            bool isLight = IsLightTheme();
             int activeIdx = (int)_shihabConfig.GlobeCameraMode;
             for (int i = 0; i < _cameraModePills.Count; i++)
             {
                 bool sel = i == activeIdx;
-                _cameraModePills[i].Background = BrushHex(sel ? "#1E3A5F" : "#242A35");
-                _cameraModePills[i].BorderBrush = BrushHex(sel ? "#38BDF8" : "#2F3746");
+                _cameraModePills[i].Background = BrushHex(sel
+                    ? (isLight ? "#DBEAFE" : "#1E3A5F")
+                    : (isLight ? "#E2E8F0" : "#242A35"));
+                _cameraModePills[i].BorderBrush = BrushHex(sel
+                    ? (isLight ? "#0284C7" : "#38BDF8")
+                    : (isLight ? "#CBD5E1" : "#2F3746"));
                 TextBlock tb = _cameraModePills[i].Child as TextBlock;
                 if (tb != null)
                 {
-                    tb.Foreground = BrushHex(sel ? "#7DD3FC" : "#9BA3B0");
+                    tb.Foreground = BrushHex(sel
+                        ? (isLight ? "#0369A1" : "#7DD3FC")
+                        : (isLight ? "#475569" : "#9BA3B0"));
                 }
             }
         }
@@ -948,12 +1209,12 @@ namespace ShihabShieldVpn.UI
             protoPill.HorizontalAlignment = HorizontalAlignment.Right;
             protoPill.CornerRadius = new CornerRadius(5);
             protoPill.Padding = new Thickness(7, 2, 7, 2);
-            protoPill.Background = BrushHex("#242A35");
+            protoPill.SetResourceReference(Border.BackgroundProperty, "ShihabBgPill");
             _serverProtocolBadgeText = new TextBlock();
             _serverProtocolBadgeText.Text = "MS-SSTP TLS";
             _serverProtocolBadgeText.FontSize = 10.2;
             _serverProtocolBadgeText.FontWeight = FontWeights.SemiBold;
-            _serverProtocolBadgeText.Foreground = BrushHex("#38BDF8");
+            _serverProtocolBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabAccent");
             protoPill.Child = _serverProtocolBadgeText;
             rightServerTools.Children.Add(protoPill);
 
@@ -963,7 +1224,7 @@ namespace ShihabShieldVpn.UI
 
             // Row 1: IP + Open Pro pill + Value
             Grid rowIp = new Grid();
-            rowIp.Margin = new Thickness(0, 14, 0, 0);
+            rowIp.Margin = new Thickness(0, 12, 0, 0);
             rowIp.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             rowIp.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             rowIp.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -976,13 +1237,13 @@ namespace ShihabShieldVpn.UI
             proPill.Margin = new Thickness(8, 0, 0, 0);
             proPill.Padding = new Thickness(7, 1.5, 7, 1.5);
             proPill.CornerRadius = new CornerRadius(8);
-            proPill.Background = BrushHex("#2A303B");
+            proPill.SetResourceReference(Border.BackgroundProperty, "ShihabBgPill");
             proPill.VerticalAlignment = VerticalAlignment.Center;
             _serverModeBadgeText = new TextBlock();
             _serverModeBadgeText.Text = "Open Pro";
             _serverModeBadgeText.FontSize = 10.2;
             _serverModeBadgeText.FontWeight = FontWeights.SemiBold;
-            _serverModeBadgeText.Foreground = BrushHex("#38BDF8");
+            _serverModeBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabAccent");
             proPill.Child = _serverModeBadgeText;
             Grid.SetColumn(proPill, 1);
             rowIp.Children.Add(proPill);
@@ -1025,7 +1286,7 @@ namespace ShihabShieldVpn.UI
             _dailyDataTotalText.Text = "0 B";
             _dailyDataTotalText.FontSize = 15.5;
             _dailyDataTotalText.FontWeight = FontWeights.Bold;
-            _dailyDataTotalText.Foreground = Brushes.White;
+            _dailyDataTotalText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
             _dailyDataTotalText.Margin = new Thickness(0, 8, 0, 6);
             DockPanel.SetDock(_dailyDataTotalText, Dock.Top);
             dock.Children.Add(_dailyDataTotalText);
@@ -1039,7 +1300,7 @@ namespace ShihabShieldVpn.UI
             TextBlock last24Lbl = new TextBlock();
             last24Lbl.Text = "Last 24h";
             last24Lbl.FontSize = 11.5;
-            last24Lbl.Foreground = BrushHex("#8E96A4");
+            last24Lbl.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
             Grid.SetColumn(last24Lbl, 0);
             legendRow.Children.Add(last24Lbl);
 
@@ -1048,10 +1309,12 @@ namespace ShihabShieldVpn.UI
             dlUlStack.HorizontalAlignment = HorizontalAlignment.Right;
 
             Border dlDot = new Border { Width = 5, Height = 5, Background = BrushHex("#38BDF8"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) };
-            _dailyDownloadText = new TextBlock { Text = "0 B ↓", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, Margin = new Thickness(0, 0, 14, 0) };
+            _dailyDownloadText = new TextBlock { Text = "0 B ↓", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 14, 0) };
+            _dailyDownloadText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
 
             Border ulDot = new Border { Width = 5, Height = 5, Background = BrushHex("#1D7AFC"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) };
-            _dailyUploadText = new TextBlock { Text = "0 B ↑", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White };
+            _dailyUploadText = new TextBlock { Text = "0 B ↑", FontSize = 11.5, FontWeight = FontWeights.SemiBold };
+            _dailyUploadText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
 
             dlUlStack.Children.Add(dlDot);
             dlUlStack.Children.Add(_dailyDownloadText);
@@ -1094,7 +1357,7 @@ namespace ShihabShieldVpn.UI
             _peakSpeedValueText.Text = "0.0 Mbps";
             _peakSpeedValueText.FontSize = 15.0;
             _peakSpeedValueText.FontWeight = FontWeights.Bold;
-            _peakSpeedValueText.Foreground = Brushes.White;
+            _peakSpeedValueText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
             Grid.SetColumn(_peakSpeedValueText, 0);
             midRow.Children.Add(_peakSpeedValueText);
 
@@ -1116,7 +1379,7 @@ namespace ShihabShieldVpn.UI
             _peakSpeedBarTrackGrid.Height = 4;
             Border trackBg = new Border();
             trackBg.CornerRadius = new CornerRadius(2);
-            trackBg.Background = BrushHex("#2B303A");
+            trackBg.SetResourceReference(Border.BackgroundProperty, "ShihabBarTrack");
             _peakSpeedBarTrackGrid.Children.Add(trackBg);
 
             _peakSpeedBarFill = new Border();
@@ -1153,7 +1416,7 @@ namespace ShihabShieldVpn.UI
             dnsPill.HorizontalAlignment = HorizontalAlignment.Right;
             dnsPill.CornerRadius = new CornerRadius(5);
             dnsPill.Padding = new Thickness(7, 2, 7, 2);
-            dnsPill.Background = BrushHex("#242A35");
+            dnsPill.SetResourceReference(Border.BackgroundProperty, "ShihabBgPill");
             dnsPill.Cursor = Cursors.Hand;
             dnsPill.ToolTip = "Click to configure Secure DNS & Kill-Switch";
             dnsPill.MouseLeftButtonDown += delegate { SelectShihabNavTab(3); };
@@ -1161,7 +1424,7 @@ namespace ShihabShieldVpn.UI
             _networkDnsBadgeText = new TextBlock();
             _networkDnsBadgeText.Text = "DNS: 1.1.1.1";
             _networkDnsBadgeText.FontSize = 10.2;
-            _networkDnsBadgeText.Foreground = BrushHex("#9BA3B0");
+            _networkDnsBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
             dnsPill.Child = _networkDnsBadgeText;
             DockPanel.SetDock(dnsPill, Dock.Right);
             hdr.Children.Add(dnsPill);
@@ -1190,12 +1453,12 @@ namespace ShihabShieldVpn.UI
             _networkTitleText.Text = "Ethernet connection";
             _networkTitleText.FontSize = 14.0;
             _networkTitleText.FontWeight = FontWeights.Bold;
-            _networkTitleText.Foreground = Brushes.White;
+            _networkTitleText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
 
             _networkSubText = new TextBlock();
             _networkSubText.Text = "Active physical adapter";
             _networkSubText.FontSize = 11.0;
-            _networkSubText.Foreground = BrushHex("#8A93A2");
+            _networkSubText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
 
             txtStack.Children.Add(_networkTitleText);
             txtStack.Children.Add(_networkSubText);
@@ -1285,16 +1548,16 @@ namespace ShihabShieldVpn.UI
             {
                 Text = "Virtual Locations — Public & Private Servers",
                 FontSize = 16.5,
-                FontWeight = FontWeights.Bold,
-                Foreground = Brushes.White
+                FontWeight = FontWeights.Bold
             };
+            hTitle.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
             _serverCountSummaryText = new TextBlock
             {
-                Text = "Extended public MS-SSTP & OpenVPN catalog + custom WireGuard / OpenVPN / IKEv2 / SSTP / HTTP-Proxy servers",
+                Text = "250-ISO global catalog (MS-SSTP, OpenVPN, HTTP/S & SOCKS5) + custom WireGuard / OpenVPN / IKEv2 / SSTP / SOCKS5 servers",
                 FontSize = 11.2,
-                Foreground = BrushHex("#8A93A2"),
                 Margin = new Thickness(0, 2, 0, 0)
             };
+            _serverCountSummaryText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
             leftTitles.Children.Add(hTitle);
             leftTitles.Children.Add(_serverCountSummaryText);
             DockPanel.SetDock(leftTitles, Dock.Left);
@@ -1334,8 +1597,8 @@ namespace ShihabShieldVpn.UI
             filterBarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             Border searchBorder = new Border();
-            searchBorder.Background = BrushHex("#1C1F26");
-            searchBorder.BorderBrush = BrushHex("#2B313C");
+            searchBorder.SetResourceReference(Border.BackgroundProperty, "ShihabBgInput");
+            searchBorder.SetResourceReference(Border.BorderBrushProperty, "ShihabBorderInput");
             searchBorder.BorderThickness = new Thickness(1);
             searchBorder.CornerRadius = new CornerRadius(7);
             searchBorder.Padding = new Thickness(10, 5, 10, 5);
@@ -1343,19 +1606,19 @@ namespace ShihabShieldVpn.UI
             Grid searchInnerGrid = new Grid();
             TextBlock searchPlaceholder = new TextBlock
             {
-                Text = "🔍  Search any country (United States, UK, Germany, Singapore...), city, host, or IP...",
+                Text = "🔍  Search any of 250 countries/territories, city, protocol (SOCKS5/SSTP), host, or IP...",
                 FontSize = 11.8,
-                Foreground = BrushHex("#6E7787"),
                 IsHitTestVisible = false,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(2, 0, 0, 0)
             };
+            searchPlaceholder.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
 
             _serverSearchBox = new TextBox();
             _serverSearchBox.Background = Brushes.Transparent;
             _serverSearchBox.BorderThickness = new Thickness(0);
-            _serverSearchBox.Foreground = Brushes.White;
-            _serverSearchBox.CaretBrush = Brushes.White;
+            _serverSearchBox.SetResourceReference(TextBox.ForegroundProperty, "ShihabTextPrimary");
+            _serverSearchBox.SetResourceReference(TextBox.CaretBrushProperty, "ShihabTextPrimary");
             _serverSearchBox.FontSize = 12.2;
             _serverSearchBox.TextChanged += delegate
             {
@@ -1487,11 +1750,16 @@ namespace ShihabShieldVpn.UI
             ApplyMiniBtnState(_btnFilterExtended, _shihabConfig.ShowExtendedCatalog);
         }
 
-        private static void ApplyMiniBtnState(Button btn, bool active)
+        private void ApplyMiniBtnState(Button btn, bool active)
         {
             if (btn == null) return;
-            btn.Background = BrushHex(active ? "#1E3A5F" : "#1E222B");
-            btn.Foreground = BrushHex(active ? "#7DD3FC" : "#94A3B8");
+            bool isLight = IsLightTheme();
+            btn.Background = BrushHex(active
+                ? (isLight ? "#DBEAFE" : "#1E3A5F")
+                : (isLight ? "#E2E8F0" : "#1E222B"));
+            btn.Foreground = BrushHex(active
+                ? (isLight ? "#0369A1" : "#7DD3FC")
+                : (isLight ? "#475569" : "#94A3B8"));
         }
 
         private Border BuildPrivateServerCreatorCard()
@@ -1504,12 +1772,12 @@ namespace ShihabShieldVpn.UI
             StackPanel st = new StackPanel();
             TextBlock hdr = new TextBlock
             {
-                Text = "Add Private / Custom Server (SSTP, IKEv2, L2TP/IPsec, PPTP, or HTTP/HTTPS System Proxy)",
+                Text = "Add Private / Custom Server (SSTP, IKEv2, L2TP/IPsec, PPTP, HTTP/HTTPS, or SOCKS5 Proxy)",
                 FontSize = 12.8,
                 FontWeight = FontWeights.Bold,
-                Foreground = Brushes.White,
                 Margin = new Thickness(0, 0, 0, 8)
             };
+            hdr.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
             st.Children.Add(hdr);
 
             Grid g1 = new Grid();
@@ -1527,12 +1795,13 @@ namespace ShihabShieldVpn.UI
             _privProtoCombo.Items.Add("IKEv2 / IPsec");
             _privProtoCombo.Items.Add("L2TP / IPsec (PSK)");
             _privProtoCombo.Items.Add("PPTP");
-            _privProtoCombo.Items.Add("HTTP / HTTPS System Proxy (PAC / Auth)");
+            _privProtoCombo.Items.Add("HTTP / HTTPS System Proxy (Auth)");
+            _privProtoCombo.Items.Add("SOCKS5 System Proxy (RFC 1928 / Auth)");
             _privProtoCombo.SelectedIndex = 0;
 
             g1.Children.Add(CreateFieldSlot(0, "Profile Name / Country", _privNameInput));
             g1.Children.Add(CreateFieldSlot(2, "Protocol", _privProtoCombo));
-            g1.Children.Add(CreateFieldSlot(4, "Server Host:Port or http(s)://host:port", _privHostInput));
+            g1.Children.Add(CreateFieldSlot(4, "Host:Port, http(s):// or socks5://", _privHostInput));
             st.Children.Add(g1);
 
             Grid g2 = new Grid();
@@ -1546,8 +1815,14 @@ namespace ShihabShieldVpn.UI
             g2.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             _privUserInput = CreateDarkTextBox("username");
-            _privPassInput = new PasswordBox { Height = 28, Background = BrushHex("#14171D"), Foreground = Brushes.White, BorderBrush = BrushHex("#2E3542") };
-            _privPskInput = new PasswordBox { Height = 28, Background = BrushHex("#14171D"), Foreground = Brushes.White, BorderBrush = BrushHex("#2E3542") };
+            _privPassInput = new PasswordBox { Height = 28 };
+            _privPassInput.SetResourceReference(PasswordBox.BackgroundProperty, "ShihabBgInput");
+            _privPassInput.SetResourceReference(PasswordBox.ForegroundProperty, "ShihabTextPrimary");
+            _privPassInput.SetResourceReference(PasswordBox.BorderBrushProperty, "ShihabBorderInput");
+            _privPskInput = new PasswordBox { Height = 28 };
+            _privPskInput.SetResourceReference(PasswordBox.BackgroundProperty, "ShihabBgInput");
+            _privPskInput.SetResourceReference(PasswordBox.ForegroundProperty, "ShihabTextPrimary");
+            _privPskInput.SetResourceReference(PasswordBox.BorderBrushProperty, "ShihabBorderInput");
 
             g2.Children.Add(CreateFieldSlot(0, "Username (Optional for Proxy)", _privUserInput));
             g2.Children.Add(CreateFieldSlot(2, "Password (DPAPI Encrypted)", _privPassInput));
@@ -1598,21 +1873,24 @@ namespace ShihabShieldVpn.UI
             topBar.Children.Add(topBtns);
 
             StackPanel titles = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
-            titles.Children.Add(new TextBlock
+            TextBlock diagTitle = new TextBlock
             {
                 Text = "Speed, Live GeoIP Leak Audit & Engine Logs",
                 FontSize = 16.5,
-                FontWeight = FontWeights.Bold,
-                Foreground = Brushes.White
-            });
-            titles.Children.Add(new TextBlock
+                FontWeight = FontWeights.Bold
+            };
+            diagTitle.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
+            titles.Children.Add(diagTitle);
+
+            TextBlock diagSub = new TextBlock
             {
-                Text = "CDN throughput, ISP/ASN egress audit, country clock & categorized tunnel logs",
+                Text = "CDN throughput, 4-provider GeoIP race, ISP/ASN audit & color-coded tunnel logs",
                 FontSize = 11.2,
-                Foreground = BrushHex("#8A93A2"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(0, 2, 0, 0)
-            });
+            };
+            diagSub.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
+            titles.Children.Add(diagSub);
             topBar.Children.Add(titles);
 
             Grid.SetRow(topBar, 0);
@@ -1738,9 +2016,12 @@ namespace ShihabShieldVpn.UI
             geoRows.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
             geoRows.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.75, GridUnitType.Star) });
 
-            _geoRouteValueText = new TextBlock { Text = "Origin ISP -> Direct Local Route", FontSize = 12.0, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, TextTrimming = TextTrimming.CharacterEllipsis };
-            _geoIspAsnValueText = new TextBlock { Text = "Detecting ASN / Carrier...", FontSize = 12.0, FontWeight = FontWeights.SemiBold, Foreground = BrushHex("#7DD3FC"), TextTrimming = TextTrimming.CharacterEllipsis };
-            _geoClockValueText = new TextBlock { Text = "--:-- (UTC)", FontSize = 12.0, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White };
+            _geoRouteValueText = new TextBlock { Text = "Origin ISP -> Direct Local Route", FontSize = 12.0, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+            _geoRouteValueText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
+            _geoIspAsnValueText = new TextBlock { Text = "Detecting ASN / Carrier...", FontSize = 12.0, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+            _geoIspAsnValueText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabAccent");
+            _geoClockValueText = new TextBlock { Text = "--:-- (UTC)", FontSize = 12.0, FontWeight = FontWeights.SemiBold };
+            _geoClockValueText.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
 
             geoRows.Children.Add(CreateFieldSlot(0, "Origin ISP  →  Active Egress Route", _geoRouteValueText));
             geoRows.Children.Add(CreateFieldSlot(2, "Observed Egress ISP / ASN", _geoIspAsnValueText));
@@ -1762,11 +2043,13 @@ namespace ShihabShieldVpn.UI
             DockPanel filterRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
             StackPanel catStack = new StackPanel { Orientation = Orientation.Horizontal };
             _logFilterButtons.Clear();
-            string[] cats = new string[] { "ALL", "TUNNEL", "HANDSHAKE", "VERIFY", "SYSTEM" };
+            string[] cats = new string[] { "ALL", "CONNECTED", "DISCONNECTED", "HANDSHAKE", "TUNNEL", "VERIFY", "SYSTEM" };
             for (int i = 0; i < cats.Length; i++)
             {
                 string c = cats[i];
                 Button b = CreateMiniFilterButton(c, c == "ALL");
+                b.Padding = new Thickness(7, 3, 7, 3);
+                b.FontSize = 10.0;
                 b.Click += delegate
                 {
                     _activeLogCategoryFilter = c;
@@ -1798,7 +2081,7 @@ namespace ShihabShieldVpn.UI
 
             Border logCard = CreateBentoCard();
             logCard.Padding = new Thickness(10, 8, 10, 8);
-            logCard.Background = BrushHex("#15181E");
+            logCard.SetResourceReference(Border.BackgroundProperty, "ShihabBgLogPanel");
 
             ScrollViewer sv = new ScrollViewer();
             sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
@@ -1814,15 +2097,16 @@ namespace ShihabShieldVpn.UI
         private void SetDiagSubTab(int mode)
         {
             _diagSubTabMode = mode;
+            bool isLight = IsLightTheme();
             if (_btnDiagTabAudit != null)
             {
-                _btnDiagTabAudit.Background = BrushHex(mode == 0 ? "#1DA1F2" : "#242A35");
-                _btnDiagTabAudit.Foreground = BrushHex(mode == 0 ? "#FFFFFF" : "#9BA3B0");
+                _btnDiagTabAudit.Background = BrushHex(mode == 0 ? "#1DA1F2" : (isLight ? "#E2E8F0" : "#242A35"));
+                _btnDiagTabAudit.Foreground = BrushHex(mode == 0 ? "#FFFFFF" : (isLight ? "#475569" : "#9BA3B0"));
             }
             if (_btnDiagTabLogs != null)
             {
-                _btnDiagTabLogs.Background = BrushHex(mode == 1 ? "#1DA1F2" : "#242A35");
-                _btnDiagTabLogs.Foreground = BrushHex(mode == 1 ? "#FFFFFF" : "#9BA3B0");
+                _btnDiagTabLogs.Background = BrushHex(mode == 1 ? "#1DA1F2" : (isLight ? "#E2E8F0" : "#242A35"));
+                _btnDiagTabLogs.Foreground = BrushHex(mode == 1 ? "#FFFFFF" : (isLight ? "#475569" : "#9BA3B0"));
             }
             if (_diagAuditPanel != null) _diagAuditPanel.Visibility = mode == 0 ? Visibility.Visible : Visibility.Collapsed;
             if (_diagLogsPanel != null) _diagLogsPanel.Visibility = mode == 1 ? Visibility.Visible : Visibility.Collapsed;
@@ -1843,23 +2127,23 @@ namespace ShihabShieldVpn.UI
                 Text = initialBig,
                 FontSize = 23,
                 FontWeight = FontWeights.Bold,
-                Foreground = BrushHex("#38BDF8"),
                 Margin = new Thickness(0, 6, 0, 3)
             };
+            bigValueOut.SetResourceReference(TextBlock.ForegroundProperty, "ShihabAccent");
             st.Children.Add(bigValueOut);
             subOut = new TextBlock
             {
                 Text = sub,
-                FontSize = 11.2,
-                Foreground = BrushHex("#8A93A2")
+                FontSize = 11.2
             };
+            subOut.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
             st.Children.Add(subOut);
             card.Child = st;
             return card;
         }
 
         // =====================================================================
-        // TAB 3: SECURITY SHIELD SETTINGS (ROTATION, KILL-SWITCH, DNS, SPLIT)
+        // TAB 3: SECURITY SHIELD SETTINGS (THEME, ROTATION, KILL-SWITCH, DNS)
         // =====================================================================
         private UIElement BuildShihabSecuritySettingsView()
         {
@@ -1869,14 +2153,67 @@ namespace ShihabShieldVpn.UI
 
             StackPanel root = new StackPanel();
 
-            root.Children.Add(new TextBlock
+            TextBlock setHeader = new TextBlock
             {
-                Text = "Shield Security, Dynamic IP Rotation, DNS & Split-Tunneling",
+                Text = "Shield Security, Appearance, Dynamic IP Rotation, DNS & Split-Tunneling",
                 FontSize = 16.5,
                 FontWeight = FontWeights.Bold,
-                Foreground = Brushes.White,
                 Margin = new Thickness(0, 0, 0, 10)
-            });
+            };
+            setHeader.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
+            root.Children.Add(setHeader);
+
+            // Card Theme & Updates
+            Border themeCard = CreateBentoCard();
+            themeCard.Margin = new Thickness(0, 0, 0, 10);
+            Grid themeGrid = new Grid();
+            themeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            themeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+            themeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            StackPanel leftTheme = new StackPanel();
+            leftTheme.Children.Add(CreateCardHeaderTitle("Appearance & Cyber Glass Theme"));
+            _cmbThemeMode = CreateDarkComboBox(32);
+            _cmbThemeMode.Margin = new Thickness(0, 8, 0, 4);
+            _cmbThemeMode.Items.Add("Dark Cyber Glass (Default)");
+            _cmbThemeMode.Items.Add("Light Cyber Glass");
+            _cmbThemeMode.SelectedIndex = IsLightTheme() ? 1 : 0;
+            _cmbThemeMode.SelectionChanged += delegate
+            {
+                if (_suppressThemeComboEvent) return;
+                bool wantLight = _cmbThemeMode.SelectedIndex == 1;
+                ApplyShihabTheme(wantLight, true);
+                AppendShihabEngineLog("SYSTEM", "Theme switched via Settings to " + (wantLight ? "LIGHT" : "DARK") + ".");
+            };
+            leftTheme.Children.Add(_cmbThemeMode);
+            Grid.SetColumn(leftTheme, 0);
+            themeGrid.Children.Add(leftTheme);
+
+            StackPanel rightUpd = new StackPanel();
+            rightUpd.Children.Add(CreateCardHeaderTitle("Official GitHub Releases (v1.4.0)"));
+            DockPanel updRow = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+            _btnSettingsCheckUpdates = CreateActionPillButton("Check for Updates", "#1DA1F2", "#FFFFFF");
+            _btnSettingsCheckUpdates.Padding = new Thickness(12, 6, 12, 6);
+            _btnSettingsCheckUpdates.Click += delegate { CheckForShihabUpdatesAsync(); };
+            DockPanel.SetDock(_btnSettingsCheckUpdates, Dock.Left);
+            updRow.Children.Add(_btnSettingsCheckUpdates);
+
+            _txtSettingsUpdateStatus = new TextBlock
+            {
+                Text = "v1.4.0 installed",
+                FontSize = 11.2,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 0, 0),
+                TextWrapping = TextWrapping.Wrap
+            };
+            _txtSettingsUpdateStatus.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
+            updRow.Children.Add(_txtSettingsUpdateStatus);
+            rightUpd.Children.Add(updRow);
+            Grid.SetColumn(rightUpd, 2);
+            themeGrid.Children.Add(rightUpd);
+
+            themeCard.Child = themeGrid;
+            root.Children.Add(themeCard);
 
             // Card 0: Dynamic IP Rotation & Extended Global Relay Catalog
             Border rotCard = CreateBentoCard();
@@ -1892,11 +2229,18 @@ namespace ShihabShieldVpn.UI
             rotStack.Children.Add(_chkDynamicIpRotation);
 
             _chkExtendedCatalog = CreateStyledCheckBox(
-                "Extended Global Relay Catalog (Unlock up to 120 verified public relays per country across 70+ countries)",
+                "Extended Global Relay Catalog (Unlock up to 120 verified public relays per country across 250-ISO catalog)",
                 _shihabConfig.ShowExtendedCatalog);
             _chkExtendedCatalog.Checked += OnSettingsControlChanged;
             _chkExtendedCatalog.Unchecked += OnSettingsControlChanged;
             rotStack.Children.Add(_chkExtendedCatalog);
+
+            _chkEnableProxyFeeds = CreateStyledCheckBox(
+                "Enable Open HTTP/HTTPS & SOCKS5 Proxy Relay Feeds (Monosans & Vakhov alongside MS-SSTP gateways)",
+                _shihabConfig.EnableProxyRelayFeeds);
+            _chkEnableProxyFeeds.Checked += OnSettingsControlChanged;
+            _chkEnableProxyFeeds.Unchecked += OnSettingsControlChanged;
+            rotStack.Children.Add(_chkEnableProxyFeeds);
 
             rotCard.Child = rotStack;
             root.Children.Add(rotCard);
@@ -2061,21 +2405,24 @@ namespace ShihabShieldVpn.UI
 
             DockPanel topRow = new DockPanel();
             StackPanel nameStack = new StackPanel();
-            nameStack.Children.Add(new TextBlock
+            TextBlock aboutTitle = new TextBlock
             {
-                Text = "MASTER VPN PRO — Open-Source Edition v1.3.1",
+                Text = "MASTER VPN PRO — Open-Source Edition v1.4.0",
                 FontSize = 17.5,
-                FontWeight = FontWeights.Bold,
-                Foreground = Brushes.White
-            });
-            nameStack.Children.Add(new TextBlock
+                FontWeight = FontWeights.Bold
+            };
+            aboutTitle.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
+            nameStack.Children.Add(aboutTitle);
+
+            TextBlock aboutSub = new TextBlock
             {
                 Text = "Developed & Engineered by Mehedi Hasan Shihab (Web & Software Developer)",
                 FontSize = 13.0,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = BrushHex("#38BDF8"),
                 Margin = new Thickness(0, 4, 0, 0)
-            });
+            };
+            aboutSub.SetResourceReference(TextBlock.ForegroundProperty, "ShihabAccent");
+            nameStack.Children.Add(aboutSub);
             DockPanel.SetDock(nameStack, Dock.Left);
             topRow.Children.Add(nameStack);
 
@@ -2090,7 +2437,7 @@ namespace ShihabShieldVpn.UI
                 VerticalAlignment = VerticalAlignment.Top,
                 Child = new TextBlock
                 {
-                    Text = "AnyCPU • Open Pro • MIT",
+                    Text = "v1.4.0 • AnyCPU • MIT",
                     FontSize = 11.0,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = BrushHex("#7DD3FC")
@@ -2100,23 +2447,24 @@ namespace ShihabShieldVpn.UI
             topRow.Children.Add(mitBadge);
             st.Children.Add(topRow);
 
-            st.Children.Add(new TextBlock
+            TextBlock aboutDesc = new TextBlock
             {
-                Text = "Focused on building fast, clean, user-centric desktop tools and full-stack web applications. MASTER VPN PRO v1.3.1 unifies a parallel Direct-IP 1-RTT lowest-latency gateway engine, an extended 70+ country open relay catalog, interactive 3D Fibonacci Globe & Shield route visualization, Dynamic IP Rotation, live GeoIP/ISP/ASN & IP-leak auditing, 1-click .ovpn profile export, Chrome/Brave Browser Companion Sync, and private MS-SSTP, IKEv2, L2TP/IPsec, PPTP, WireGuard (.conf), OpenVPN (.ovpn), and DPAPI-secured HTTP/HTTPS System Proxy support.",
-                FontSize = 12.2,
-                Foreground = BrushHex("#C4CCD8"),
+                Text = "Focused on building fast, clean, user-centric desktop tools and full-stack web applications. MASTER VPN PRO v1.4.0 unifies a full 250-ISO country catalog, RFC 1928/1929 SOCKS5 + HTTP/HTTPS loopback bridge, expanded legitimate public MS-SSTP & proxy feeds, 4-provider parallel GeoIP verification with mis-geolocated node filtering, background next-node prefetch, Dark & Light Cyber Glass themes, 3-ring interactive 3D Cyber Shield Globe with hover tooltips, structured IP-chip logs, Chrome/Brave Companion Sync, and private WireGuard / OpenVPN / IKEv2 / SSTP / L2TP / SOCKS5 servers.",
+                FontSize = 12.0,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 12, 0, 16)
-            });
+                Margin = new Thickness(0, 12, 0, 14)
+            };
+            aboutDesc.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextSecondary");
+            st.Children.Add(aboutDesc);
 
             Border linksBox = new Border
             {
-                Background = BrushHex("#16191F"),
-                BorderBrush = BrushHex("#272C36"),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(16, 12, 16, 12)
             };
+            linksBox.SetResourceReference(Border.BackgroundProperty, "ShihabBgCardAlt");
+            linksBox.SetResourceReference(Border.BorderBrushProperty, "ShihabBorder");
 
             StackPanel rows = new StackPanel();
             rows.Children.Add(CreateDeveloperInfoRow("Developer:", "Mehedi Hasan Shihab (Web & Software Developer)", null));
@@ -2127,39 +2475,56 @@ namespace ShihabShieldVpn.UI
             linksBox.Child = rows;
             st.Children.Add(linksBox);
 
-            StackPanel actionPills = new StackPanel
+            WrapPanel actionPills = new WrapPanel
             {
                 Orientation = Orientation.Horizontal,
-                Margin = new Thickness(0, 16, 0, 12)
+                Margin = new Thickness(0, 14, 0, 10)
             };
 
             Button bPort = CreateActionPillButton("Visit Portfolio", "#1DA1F2", "#FFFFFF");
-            bPort.Margin = new Thickness(0, 0, 10, 0);
+            bPort.Margin = new Thickness(0, 0, 8, 6);
             bPort.Click += delegate { OpenExternalUrlSafe("https://sshihabb007.github.io/"); };
 
             Button bMail = CreateActionPillButton("Email Me", "#252B36", "#E2E8F0");
-            bMail.Margin = new Thickness(0, 0, 10, 0);
-            bMail.Click += delegate { OpenExternalUrlSafe("mailto:sshihabb007@gmail.com?subject=Shihab%20Shield%20VPN"); };
+            bMail.Margin = new Thickness(0, 0, 8, 6);
+            bMail.Click += delegate { OpenExternalUrlSafe("mailto:sshihabb007@gmail.com?subject=MASTER%20VPN%20PRO"); };
 
             Button bGh = CreateActionPillButton("GitHub (@sshihabb007)", "#252B36", "#E2E8F0");
-            bGh.Margin = new Thickness(0, 0, 10, 0);
+            bGh.Margin = new Thickness(0, 0, 8, 6);
             bGh.Click += delegate { OpenExternalUrlSafe("https://github.com/sshihabb007"); };
 
             Button bIn = CreateActionPillButton("LinkedIn", "#252B36", "#E2E8F0");
+            bIn.Margin = new Thickness(0, 0, 8, 6);
             bIn.Click += delegate { OpenExternalUrlSafe("https://www.linkedin.com/in/mehedi-hasan-shihab"); };
+
+            _btnAboutCheckUpdates = CreateActionPillButton("Check for Updates", "#10B981", "#FFFFFF");
+            _btnAboutCheckUpdates.Margin = new Thickness(0, 0, 0, 6);
+            _btnAboutCheckUpdates.Click += delegate { CheckForShihabUpdatesAsync(); };
 
             actionPills.Children.Add(bPort);
             actionPills.Children.Add(bMail);
             actionPills.Children.Add(bGh);
             actionPills.Children.Add(bIn);
+            actionPills.Children.Add(_btnAboutCheckUpdates);
             st.Children.Add(actionPills);
 
-            st.Children.Add(new TextBlock
+            _txtAboutUpdateStatus = new TextBlock
+            {
+                Text = "Release channel: GitHub Releases (https://github.com/sshihabb007/MASTER-VPN-PRO/releases)",
+                FontSize = 11.2,
+                Margin = new Thickness(0, 0, 0, 6),
+                TextWrapping = TextWrapping.Wrap
+            };
+            _txtAboutUpdateStatus.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
+            st.Children.Add(_txtAboutUpdateStatus);
+
+            TextBlock copyLine = new TextBlock
             {
                 Text = "Copyright © 2026 Mehedi Hasan Shihab (sshihabb007) • Open-Source MIT License",
-                FontSize = 11.2,
-                Foreground = BrushHex("#7A8494")
-            });
+                FontSize = 11.2
+            };
+            copyLine.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
+            st.Children.Add(copyLine);
 
             card.Child = st;
             host.Children.Add(card);
@@ -2176,9 +2541,9 @@ namespace ShihabShieldVpn.UI
             {
                 Text = label,
                 FontSize = 12.0,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = BrushHex("#8E96A4")
+                FontWeight = FontWeights.SemiBold
             };
+            lbl.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
             Grid.SetColumn(lbl, 0);
             g.Children.Add(lbl);
 
@@ -2186,9 +2551,9 @@ namespace ShihabShieldVpn.UI
             {
                 Text = text,
                 FontSize = 12.0,
-                Foreground = string.IsNullOrEmpty(url) ? Brushes.White : BrushHex("#38BDF8"),
                 Cursor = string.IsNullOrEmpty(url) ? Cursors.Arrow : Cursors.Hand
             };
+            val.SetResourceReference(TextBlock.ForegroundProperty, string.IsNullOrEmpty(url) ? "ShihabTextPrimary" : "ShihabAccent");
             if (!string.IsNullOrEmpty(url))
             {
                 val.MouseLeftButtonDown += delegate { OpenExternalUrlSafe(url); };
@@ -2231,8 +2596,9 @@ namespace ShihabShieldVpn.UI
             {
                 _bottomBannerStatusText.Text = "Fetching public VPN relays first...";
                 AppendShihabEngineLog("SYSTEM", "Public relay cache empty — fetching live relay pool before connect...");
-                await _shihabRelayService.RefreshShihabPublicRelaysAsync(true, _shihabConfig.ShowExtendedCatalog);
+                await _shihabRelayService.RefreshShihabPublicRelaysAsync(true, _shihabConfig.ShowExtendedCatalog, _shihabConfig.EnableProxyRelayFeeds);
                 _shihabPublicNodes = new List<ShihabVpnServerNode>(_shihabRelayService.GetCurrentPublicRelays());
+                UpdateGlobeCountryMarkers();
                 _shihabResolvedTarget = _shihabRelayService.ResolveBestShihabTargetNode(_shihabConfig, _shihabPublicNodes);
             }
             if (_shihabResolvedTarget == null)
@@ -2285,7 +2651,8 @@ namespace ShihabShieldVpn.UI
                 _shihabConfigService.SaveShihabConfig(_shihabConfig);
 
                 if (_shihabConfig.StrictFirewallKillSwitch &&
-                    _shihabResolvedTarget.Protocol != ShihabVpnProtocol.HttpSystemProxy)
+                    _shihabResolvedTarget.Protocol != ShihabVpnProtocol.HttpSystemProxy &&
+                    _shihabResolvedTarget.Protocol != ShihabVpnProtocol.Socks5SystemProxy)
                 {
                     _shihabShieldService.ArmShihabFirewallKillSwitch(_shihabConfig, _shihabResolvedTarget.IpAddress);
                     AppendShihabEngineLog("SYSTEM", "Armed Strict Windows Firewall Kill-Switch for gateway " + _shihabResolvedTarget.IpAddress);
@@ -2298,14 +2665,15 @@ namespace ShihabShieldVpn.UI
 
                 string establishedMsg = string.Format(
                     CultureInfo.InvariantCulture,
-                    "Encrypted session active • {0} ({1} • {2} ms RTT) in {3:0.0}s",
+                    "Encrypted session active • {0} ({1} • IP {2} • {3} ms RTT) in {4:0.0}s",
                     _shihabResolvedTarget.CountryLong,
                     _shihabResolvedTarget.EffectiveDialAddress,
+                    _shihabResolvedTarget.IpAddress,
                     _shihabResolvedTarget.PingMs > 0 ? _shihabResolvedTarget.PingMs : 24,
                     res.ElapsedMs / 1000.0);
 
                 _bottomBannerStatusText.Text = establishedMsg;
-                AppendShihabEngineLog("TUNNEL", establishedMsg);
+                AppendShihabEngineLog("CONNECTED", establishedMsg);
                 RebuildShihabServerRows();
 
                 _shihabTray.ShowShihabNotification(
@@ -2313,6 +2681,12 @@ namespace ShihabShieldVpn.UI
                     string.Format("{0} ({1})", _shihabResolvedTarget.CountryLong, _shihabResolvedTarget.IpAddress));
 
                 VerifyShihabGeoIpInBackgroundAsync(false);
+
+                // Background Next-Node Prefetch so pressing Rotate IP is near-instant
+                string prefetchCc = !string.IsNullOrWhiteSpace(_shihabConfig.SelectedCountryCode)
+                    ? _shihabConfig.SelectedCountryCode
+                    : _shihabResolvedTarget.CountryShort;
+                TriggerBackgroundNextNodePrefetch(prefetchCc, _shihabResolvedTarget.BareSstpHost);
             }
             else
             {
@@ -2342,9 +2716,36 @@ namespace ShihabShieldVpn.UI
             _shihabConnectedSinceUtc = DateTime.MinValue;
             _shihabTelemetryService.ResetThroughputBaseline();
             _bottomBannerStatusText.Text = "Disconnected • Local network & proxy state restored";
-            AppendShihabEngineLog("TUNNEL", "Disconnected cleanly • Direct ISP route restored.");
+            AppendShihabEngineLog("DISCONNECTED", "Disconnected cleanly • Direct ISP route restored.");
             VerifyShihabGeoIpInBackgroundAsync(true);
             RefreshAllShihabViews();
+
+            if (_shihabPublicNodes != null && _shihabPublicNodes.Count > 0)
+            {
+                string nextCc = !string.IsNullOrWhiteSpace(_shihabConfig.SelectedCountryCode)
+                    ? _shihabConfig.SelectedCountryCode
+                    : (_shihabResolvedTarget != null ? _shihabResolvedTarget.CountryShort : "AUTO");
+                string curHost = _shihabResolvedTarget != null ? _shihabResolvedTarget.BareSstpHost : string.Empty;
+                TriggerBackgroundNextNodePrefetch(nextCc, curHost);
+            }
+        }
+
+        private void TriggerBackgroundNextNodePrefetch(string countryCode, string excludeHost)
+        {
+            if (_shihabPublicNodes == null || _shihabPublicNodes.Count == 0)
+            {
+                return;
+            }
+            Task<ShihabVpnServerNode> prefetchTask = _shihabRelayService.PrefetchNextCandidateAsync(
+                _shihabConfig,
+                _shihabPublicNodes,
+                countryCode,
+                excludeHost);
+            prefetchTask.ContinueWith(delegate(Task<ShihabVpnServerNode> t)
+            {
+                // Observe any background fault cleanly
+                if (t.IsFaulted && t.Exception != null) { }
+            });
         }
 
         private async void RotateShihabIpNowAsync()
@@ -2359,24 +2760,27 @@ namespace ShihabShieldVpn.UI
             if (_shihabPublicNodes == null || _shihabPublicNodes.Count == 0)
             {
                 _bottomBannerStatusText.Text = "Syncing relays before rotating IP...";
-                await _shihabRelayService.RefreshShihabPublicRelaysAsync(true, _shihabConfig.ShowExtendedCatalog);
+                await _shihabRelayService.RefreshShihabPublicRelaysAsync(true, _shihabConfig.ShowExtendedCatalog, _shihabConfig.EnableProxyRelayFeeds);
                 _shihabPublicNodes = new List<ShihabVpnServerNode>(_shihabRelayService.GetCurrentPublicRelays());
+                UpdateGlobeCountryMarkers();
             }
 
             string rotCountry = "AUTO";
+            string currentBareHost = string.Empty;
             if (_shihabResolvedTarget != null &&
                 _shihabResolvedTarget.SourceKind == ShihabServerSourceKind.PublicOpenRelay &&
                 !string.IsNullOrWhiteSpace(_shihabResolvedTarget.CountryShort))
             {
                 rotCountry = _shihabResolvedTarget.CountryShort;
+                currentBareHost = _shihabResolvedTarget.BareSstpHost;
                 ShihabPublicRelayService.RecordShihabRecentHost(
                     _shihabConfig,
                     rotCountry,
-                    _shihabResolvedTarget.BareSstpHost);
+                    currentBareHost);
                 ShihabPublicRelayService.RecordShihabRecentHost(
                     _shihabConfig,
                     "AUTO",
-                    _shihabResolvedTarget.BareSstpHost);
+                    currentBareHost);
             }
             else if (!string.IsNullOrWhiteSpace(_shihabConfig.SelectedCountryCode))
             {
@@ -2389,7 +2793,11 @@ namespace ShihabShieldVpn.UI
             _shihabConfig.SelectedServerId = string.Empty;
             _shihabConfig.SelectedCountryCode = rotCountry;
 
-            ShihabVpnServerNode nextNode = _shihabRelayService.ResolveBestShihabTargetNode(_shihabConfig, _shihabPublicNodes);
+            ShihabVpnServerNode nextNode = _shihabRelayService.TryTakePrefetchedCandidate(rotCountry, currentBareHost);
+            if (nextNode == null)
+            {
+                nextNode = _shihabRelayService.ResolveBestShihabTargetNode(_shihabConfig, _shihabPublicNodes);
+            }
             _shihabConfig.DynamicIpRotation = prevDyn;
             _shihabConfigService.SaveShihabConfig(_shihabConfig);
 
@@ -2430,10 +2838,11 @@ namespace ShihabShieldVpn.UI
 
         private async void TriggerShihabRelayRefreshAsync(bool probeTop)
         {
-            _bottomBannerStatusText.Text = "Syncing global public VPN relays...";
+            _bottomBannerStatusText.Text = "Syncing global public VPN & proxy relays...";
             ShihabResult<List<ShihabVpnServerNode>> res = await _shihabRelayService.RefreshShihabPublicRelaysAsync(
                 probeTop,
-                _shihabConfig.ShowExtendedCatalog);
+                _shihabConfig.ShowExtendedCatalog,
+                _shihabConfig.EnableProxyRelayFeeds);
 
             if (res.IsSuccess && res.Value != null)
             {
@@ -2442,6 +2851,7 @@ namespace ShihabShieldVpn.UI
                 {
                     _shihabResolvedTarget = _shihabRelayService.ResolveBestShihabTargetNode(_shihabConfig, _shihabPublicNodes);
                 }
+                UpdateGlobeCountryMarkers();
                 List<ShihabCountryHubSummary> countries = ShihabPublicRelayService.BuildShihabCountrySummaries(_shihabPublicNodes);
                 string summaryMsg = string.Format(
                     "Loaded {0} global relays across {1} countries + {2} private profiles",
@@ -2457,6 +2867,59 @@ namespace ShihabShieldVpn.UI
             {
                 _bottomBannerStatusText.Text = "Public relay sync warning: " + res.ErrorMessage;
                 AppendShihabEngineLog("SYSTEM", "Relay sync warning: " + res.ErrorMessage);
+            }
+        }
+
+        private async void CheckForShihabUpdatesAsync()
+        {
+            if (_shihabUpdateCheckRunning) return;
+            _shihabUpdateCheckRunning = true;
+
+            if (_btnAboutCheckUpdates != null) _btnAboutCheckUpdates.Content = "Checking...";
+            if (_btnSettingsCheckUpdates != null) _btnSettingsCheckUpdates.Content = "Checking...";
+            if (_txtAboutUpdateStatus != null) _txtAboutUpdateStatus.Text = "Querying GitHub Releases over HTTPS...";
+            if (_txtSettingsUpdateStatus != null) _txtSettingsUpdateStatus.Text = "Checking GitHub Releases...";
+
+            try
+            {
+                ShihabResult<ShihabUpdateCheckResult> res = await _shihabTelemetryService.CheckForShihabGitHubUpdateAsync("1.4.0");
+                if (res.IsSuccess && res.Value != null)
+                {
+                    ShihabUpdateCheckResult u = res.Value;
+                    if (u.HasUpdate)
+                    {
+                        string msg = string.Format(
+                            "New release available: v{0} (installed v{1}) — opening official GitHub Releases page.",
+                            u.LatestVersion,
+                            u.CurrentVersion);
+                        if (_txtAboutUpdateStatus != null) _txtAboutUpdateStatus.Text = msg;
+                        if (_txtSettingsUpdateStatus != null) _txtSettingsUpdateStatus.Text = "Update available: v" + u.LatestVersion;
+                        _bottomBannerStatusText.Text = msg;
+                        AppendShihabEngineLog("SYSTEM", msg);
+                        OpenExternalUrlSafe(u.ReleaseUrl);
+                    }
+                    else
+                    {
+                        string msg = string.Format("Up to date — running latest release v{0}.", u.CurrentVersion);
+                        if (_txtAboutUpdateStatus != null) _txtAboutUpdateStatus.Text = msg;
+                        if (_txtSettingsUpdateStatus != null) _txtSettingsUpdateStatus.Text = msg;
+                        _bottomBannerStatusText.Text = msg;
+                        AppendShihabEngineLog("SYSTEM", msg);
+                    }
+                }
+                else
+                {
+                    string err = "Update check unavailable: " + (res.ErrorMessage ?? "Network error");
+                    if (_txtAboutUpdateStatus != null) _txtAboutUpdateStatus.Text = err;
+                    if (_txtSettingsUpdateStatus != null) _txtSettingsUpdateStatus.Text = "Check failed (offline or rate-limited)";
+                    AppendShihabEngineLog("SYSTEM", err);
+                }
+            }
+            finally
+            {
+                _shihabUpdateCheckRunning = false;
+                if (_btnAboutCheckUpdates != null) _btnAboutCheckUpdates.Content = "Check for Updates";
+                if (_btnSettingsCheckUpdates != null) _btnSettingsCheckUpdates.Content = "Check for Updates";
             }
         }
 
@@ -2577,13 +3040,24 @@ namespace ShihabShieldVpn.UI
                         _shihabConfigService.SaveShihabConfig(_shihabConfig);
                     }
 
+                    if (connectedNow && _shihabResolvedTarget != null && !string.IsNullOrEmpty(rep.CountryShort) && rep.CountryShort != "ZZ")
+                    {
+                        ShihabPublicRelayService.RecordVerifiedNodeGeo(_shihabResolvedTarget.IpAddress, rep.CountryShort);
+                    }
+
+                    string mismatchNote = rep.GeoMismatch
+                        ? string.Format(" [GEO MISMATCH: claimed {0}, actual {1} — demoted for rotation]", expectedIso, rep.CountryShort)
+                        : string.Empty;
+
                     string logDetail = string.Format(
-                        "Egress IP {0} • {1}, {2} • ISP: {3}{4}",
+                        "Egress IP {0} • {1}, {2} • ISP: {3} ({4}){5}{6}",
                         rep.IpAddress,
                         string.IsNullOrEmpty(rep.City) ? "Gateway" : rep.City,
                         rep.CountryLong,
                         string.IsNullOrEmpty(rep.Isp) ? "Carrier" : rep.Isp,
-                        rep.LeakDetected ? " [WARNING: ORIGIN IP MATCH]" : string.Empty);
+                        string.IsNullOrEmpty(rep.SourceProvider) ? "GeoIP" : rep.SourceProvider,
+                        rep.LeakDetected ? " [WARNING: ORIGIN IP MATCH]" : string.Empty,
+                        mismatchNote);
                     AppendShihabEngineLog("VERIFY", logDetail);
                 }
             }
@@ -2630,6 +3104,7 @@ namespace ShihabShieldVpn.UI
             }
 
             _engineLogsStack.Children.Clear();
+            bool isLight = IsLightTheme();
             string wanted = string.IsNullOrWhiteSpace(_activeLogCategoryFilter) ? "ALL" : _activeLogCategoryFilter;
             int shown = 0;
 
@@ -2642,26 +3117,52 @@ namespace ShihabShieldVpn.UI
                 }
 
                 shown++;
-                string badgeBg = "#242A35";
-                string badgeFg = "#94A3B8";
-                if (item.Category == "TUNNEL") { badgeBg = "#132F28"; badgeFg = "#34D399"; }
-                else if (item.Category == "HANDSHAKE") { badgeBg = "#1E2C3E"; badgeFg = "#38BDF8"; }
-                else if (item.Category == "VERIFY") { badgeBg = "#2C223E"; badgeFg = "#C084FC"; }
-                else if (item.Category == "SYSTEM") { badgeBg = "#2B2618"; badgeFg = "#FBBF24"; }
+                string badgeBg = isLight ? "#E2E8F0" : "#242A35";
+                string badgeFg = isLight ? "#475569" : "#94A3B8";
+                if (item.Category == "CONNECTED")
+                {
+                    badgeBg = isLight ? "#D1FAE5" : "#132F28";
+                    badgeFg = isLight ? "#047857" : "#34D399";
+                }
+                else if (item.Category == "DISCONNECTED")
+                {
+                    badgeBg = isLight ? "#FFE4E6" : "#3B1822";
+                    badgeFg = isLight ? "#BE123C" : "#FB7185";
+                }
+                else if (item.Category == "HANDSHAKE")
+                {
+                    badgeBg = isLight ? "#FEF3C7" : "#2F2512";
+                    badgeFg = isLight ? "#B45309" : "#FBBF24";
+                }
+                else if (item.Category == "TUNNEL")
+                {
+                    badgeBg = isLight ? "#DBEAFE" : "#172940";
+                    badgeFg = isLight ? "#1D4ED8" : "#60A5FA";
+                }
+                else if (item.Category == "VERIFY")
+                {
+                    badgeBg = isLight ? "#CFFAFE" : "#122E38";
+                    badgeFg = isLight ? "#0E7490" : "#22D3EE";
+                }
+                else if (item.Category == "SYSTEM")
+                {
+                    badgeBg = isLight ? "#F3E8FF" : "#281E3B";
+                    badgeFg = isLight ? "#7E22CE" : "#C084FC";
+                }
 
                 Border row = new Border
                 {
                     Margin = new Thickness(0, 0, 0, 4),
                     Padding = new Thickness(8, 5, 8, 5),
                     CornerRadius = new CornerRadius(5),
-                    Background = BrushHex("#1A1E26"),
-                    BorderBrush = BrushHex("#242934"),
+                    Background = BrushHex(isLight ? "#FFFFFF" : "#1A1E26"),
+                    BorderBrush = BrushHex(isLight ? "#E2E8F0" : "#242934"),
                     BorderThickness = new Thickness(1)
                 };
 
                 Grid g = new Grid();
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(60) });
-                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(98) });
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
                 TextBlock ts = new TextBlock
@@ -2669,7 +3170,7 @@ namespace ShihabShieldVpn.UI
                     Text = item.TimestampText,
                     FontFamily = new FontFamily("Consolas"),
                     FontSize = 11.0,
-                    Foreground = BrushHex("#7A8494"),
+                    Foreground = BrushHex(isLight ? "#64748B" : "#7A8494"),
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 Grid.SetColumn(ts, 0);
@@ -2685,7 +3186,7 @@ namespace ShihabShieldVpn.UI
                     Child = new TextBlock
                     {
                         Text = item.Category,
-                        FontSize = 9.8,
+                        FontSize = 9.5,
                         FontWeight = FontWeights.Bold,
                         Foreground = BrushHex(badgeFg)
                     }
@@ -2695,12 +3196,12 @@ namespace ShihabShieldVpn.UI
 
                 TextBlock msg = new TextBlock
                 {
-                    Text = item.Message,
                     FontSize = 11.3,
-                    Foreground = BrushHex("#E2E8F0"),
+                    Foreground = BrushHex(isLight ? "#1E293B" : "#E2E8F0"),
                     TextWrapping = TextWrapping.Wrap,
                     VerticalAlignment = VerticalAlignment.Center
                 };
+                PopulateLogMessageWithIpChips(msg, item.Message, isLight);
                 Grid.SetColumn(msg, 2);
                 g.Children.Add(msg);
 
@@ -2714,9 +3215,51 @@ namespace ShihabShieldVpn.UI
                 {
                     Text = "No log entries in category '" + wanted + "' yet.",
                     FontSize = 11.5,
-                    Foreground = BrushHex("#7A8494"),
+                    Foreground = BrushHex(isLight ? "#64748B" : "#7A8494"),
                     Margin = new Thickness(6, 8, 6, 8)
                 });
+            }
+        }
+
+        private static void PopulateLogMessageWithIpChips(TextBlock target, string text, bool isLight)
+        {
+            if (target == null) return;
+            target.Inlines.Clear();
+            if (string.IsNullOrEmpty(text)) return;
+
+            MatchCollection matches = Ipv4HighlightRegex.Matches(text);
+            if (matches.Count == 0)
+            {
+                target.Inlines.Add(new Run(text));
+                return;
+            }
+
+            SolidColorBrush chipFg = BrushHex(isLight ? "#0369A1" : "#22D3EE");
+            SolidColorBrush chipBg = BrushHex(isLight ? "#E0F2FE" : "#122B38");
+            FontFamily mono = new FontFamily("Consolas");
+
+            int cursor = 0;
+            for (int i = 0; i < matches.Count; i++)
+            {
+                Match m = matches[i];
+                if (m.Index > cursor)
+                {
+                    target.Inlines.Add(new Run(text.Substring(cursor, m.Index - cursor)));
+                }
+
+                Run ipRun = new Run(" " + m.Value + " ");
+                ipRun.FontFamily = mono;
+                ipRun.FontWeight = FontWeights.SemiBold;
+                ipRun.Foreground = chipFg;
+                ipRun.Background = chipBg;
+                target.Inlines.Add(ipRun);
+
+                cursor = m.Index + m.Length;
+            }
+
+            if (cursor < text.Length)
+            {
+                target.Inlines.Add(new Run(text.Substring(cursor)));
             }
         }
 
@@ -2788,7 +3331,9 @@ namespace ShihabShieldVpn.UI
 
                 if (_shihabTickCounter % 15 == 0)
                 {
-                    UpdateGeoAuditLabelsVisual(_shihabState == ShihabConnectionState.Connected);
+                    bool isConnNow = _shihabState == ShihabConnectionState.Connected;
+                    UpdateGeoAuditLabelsVisual(isConnNow);
+                    UpdateOriginToExitRouteStrip(isConnNow);
                 }
 
                 if (_shihabTickCounter % 20 == 0)
@@ -2805,27 +3350,28 @@ namespace ShihabShieldVpn.UI
                         _shihabState == ShihabConnectionState.Reconnecting ||
                         _shihabState == ShihabConnectionState.Disconnecting;
 
-            // Header Status Pill
+            // Header Status Pill (Dark & Light aware)
+            bool isLight = IsLightTheme();
             if (connected)
             {
-                _headerStatusPillBorder.Background = BrushHex("#132F28");
+                _headerStatusPillBorder.Background = BrushHex(isLight ? "#D1FAE5" : "#132F28");
                 _headerStatusPillBorder.BorderBrush = BrushHex("#10B981");
                 _headerStatusPillText.Text = "● Protected";
-                _headerStatusPillText.Foreground = BrushHex("#34D399");
+                _headerStatusPillText.Foreground = BrushHex(isLight ? "#047857" : "#34D399");
             }
             else if (busy)
             {
-                _headerStatusPillBorder.Background = BrushHex("#2F2713");
+                _headerStatusPillBorder.Background = BrushHex(isLight ? "#FEF3C7" : "#2F2713");
                 _headerStatusPillBorder.BorderBrush = BrushHex("#F59E0B");
                 _headerStatusPillText.Text = "● Negotiating...";
-                _headerStatusPillText.Foreground = BrushHex("#FBBF24");
+                _headerStatusPillText.Foreground = BrushHex(isLight ? "#B45309" : "#FBBF24");
             }
             else
             {
-                _headerStatusPillBorder.Background = BrushHex("#1E222A");
-                _headerStatusPillBorder.BorderBrush = BrushHex("#2D333E");
+                _headerStatusPillBorder.Background = BrushHex(isLight ? "#E2E8F0" : "#1E222A");
+                _headerStatusPillBorder.BorderBrush = BrushHex(isLight ? "#CBD5E1" : "#2D333E");
                 _headerStatusPillText.Text = "● Disconnected";
-                _headerStatusPillText.Foreground = BrushHex("#9BA3B0");
+                _headerStatusPillText.Foreground = BrushHex(isLight ? "#475569" : "#9BA3B0");
             }
 
             bool hasOriginCoords = _shihabOriginGeo != null && !string.IsNullOrEmpty(_shihabOriginGeo.CountryShort);
@@ -2915,6 +3461,7 @@ namespace ShihabShieldVpn.UI
             }
 
             UpdateGeoAuditLabelsVisual(connected);
+            UpdateOriginToExitRouteStrip(connected);
             UpdateRegionAndSpeedFilterVisuals();
 
             // Daily Data + Speed + Network Cards
@@ -3005,6 +3552,66 @@ namespace ShihabShieldVpn.UI
             }
         }
 
+        private void UpdateOriginToExitRouteStrip(bool connected)
+        {
+            if (_routeOriginText == null || _routeExitText == null || _routeLocalClockText == null)
+            {
+                return;
+            }
+
+            string origIso = (_shihabOriginGeo != null && !string.IsNullOrEmpty(_shihabOriginGeo.CountryShort) && _shihabOriginGeo.CountryShort != "ZZ")
+                ? _shihabOriginGeo.CountryShort
+                : "ZZ";
+            string origIp = (_shihabOriginGeo != null && !string.IsNullOrEmpty(_shihabOriginGeo.IpAddress))
+                ? _shihabOriginGeo.IpAddress
+                : "Local ISP";
+
+            if (_routeOriginFlagHost != null)
+            {
+                _routeOriginFlagHost.Child = ShihabFlagBadgeFactory.CreateCircularFlagBadge(origIso == "ZZ" ? "US" : origIso, 17);
+            }
+            _routeOriginText.Text = origIso == "ZZ"
+                ? ("Origin: " + origIp)
+                : string.Format("Origin: {0} • {1}", origIso, origIp);
+
+            string exitIso = "US";
+            string exitIp = "Standby";
+            if (connected && _shihabCurrentGeo != null && !string.IsNullOrEmpty(_shihabCurrentGeo.IpAddress))
+            {
+                exitIso = !string.IsNullOrEmpty(_shihabCurrentGeo.CountryShort) && _shihabCurrentGeo.CountryShort != "ZZ"
+                    ? _shihabCurrentGeo.CountryShort
+                    : (_shihabResolvedTarget != null ? _shihabResolvedTarget.CountryShort : "US");
+                exitIp = _shihabCurrentGeo.IpAddress;
+            }
+            else if (_shihabResolvedTarget != null)
+            {
+                exitIso = !string.IsNullOrEmpty(_shihabResolvedTarget.CountryShort) ? _shihabResolvedTarget.CountryShort : "US";
+                exitIp = connected && !string.IsNullOrEmpty(_shihabObservedPublicIp)
+                    ? _shihabObservedPublicIp
+                    : _shihabResolvedTarget.IpAddress;
+            }
+
+            if (_routeExitFlagHost != null)
+            {
+                _routeExitFlagHost.Child = ShihabFlagBadgeFactory.CreateCircularFlagBadge(exitIso, 17);
+            }
+            _routeExitText.Text = connected
+                ? string.Format("Exit: {0} • {1}", exitIso, exitIp)
+                : string.Format("Target: {0} • {1}", exitIso, exitIp);
+
+            if (_routeArrowText != null)
+            {
+                _routeArrowText.Foreground = connected
+                    ? BrushHex(IsLightTheme() ? "#059669" : "#34D399")
+                    : BrushHex(IsLightTheme() ? "#0284C7" : "#38BDF8");
+            }
+
+            string clockIso = (connected && _shihabCurrentGeo != null && !string.IsNullOrEmpty(_shihabCurrentGeo.CountryShort) && _shihabCurrentGeo.CountryShort != "ZZ")
+                ? _shihabCurrentGeo.CountryShort
+                : exitIso;
+            _routeLocalClockText.Text = "🕒 " + ShihabConfigParsers.FormatShihabCountryLocalClock(clockIso, DateTime.UtcNow);
+        }
+
         private void UpdateDailyDataVisuals()
         {
             long dlBytes, ulBytes;
@@ -3086,20 +3693,21 @@ namespace ShihabShieldVpn.UI
         private void SetServerBrowserMode(int mode)
         {
             _serverBrowserMode = mode;
+            bool isLight = IsLightTheme();
             if (_btnModeCountries != null)
             {
-                _btnModeCountries.Background = BrushHex(mode == 0 ? "#1DA1F2" : "#242A35");
-                _btnModeCountries.Foreground = BrushHex(mode == 0 ? "#FFFFFF" : "#9BA3B0");
+                _btnModeCountries.Background = BrushHex(mode == 0 ? "#1DA1F2" : (isLight ? "#E2E8F0" : "#242A35"));
+                _btnModeCountries.Foreground = BrushHex(mode == 0 ? "#FFFFFF" : (isLight ? "#475569" : "#9BA3B0"));
             }
             if (_btnModeNodes != null)
             {
-                _btnModeNodes.Background = BrushHex(mode == 1 ? "#1DA1F2" : "#242A35");
-                _btnModeNodes.Foreground = BrushHex(mode == 1 ? "#FFFFFF" : "#9BA3B0");
+                _btnModeNodes.Background = BrushHex(mode == 1 ? "#1DA1F2" : (isLight ? "#E2E8F0" : "#242A35"));
+                _btnModeNodes.Foreground = BrushHex(mode == 1 ? "#FFFFFF" : (isLight ? "#475569" : "#9BA3B0"));
             }
             if (_btnModePrivate != null)
             {
-                _btnModePrivate.Background = BrushHex(mode == 2 ? "#1DA1F2" : "#242A35");
-                _btnModePrivate.Foreground = BrushHex(mode == 2 ? "#FFFFFF" : "#9BA3B0");
+                _btnModePrivate.Background = BrushHex(mode == 2 ? "#1DA1F2" : (isLight ? "#E2E8F0" : "#242A35"));
+                _btnModePrivate.Foreground = BrushHex(mode == 2 ? "#FFFFFF" : (isLight ? "#475569" : "#9BA3B0"));
             }
 
             if (mode == 2 && (_shihabConfig.PrivateServers == null || _shihabConfig.PrivateServers.Count == 0) && _privateEditorDrawer != null)
@@ -3292,12 +3900,17 @@ namespace ShihabShieldVpn.UI
 
         private Border CreateCountryHubSelectionRow(ShihabCountryHubSummary hub, bool isSelected)
         {
+            bool isLight = IsLightTheme();
             Border row = new Border();
             row.Margin = new Thickness(2, 2, 2, 3);
             row.Padding = new Thickness(10, 8, 10, 8);
             row.CornerRadius = new CornerRadius(7);
-            row.Background = isSelected ? BrushHex("#1E2C3E") : BrushHex("#191C22");
-            row.BorderBrush = isSelected ? BrushHex("#1DA1F2") : BrushHex("#252A33");
+            row.Background = isSelected
+                ? BrushHex(isLight ? "#DBEAFE" : "#1E2C3E")
+                : BrushHex(isLight ? "#F8FAFC" : "#191C22");
+            row.BorderBrush = isSelected
+                ? BrushHex("#1DA1F2")
+                : BrushHex(isLight ? "#E2E8F0" : "#252A33");
             row.BorderThickness = new Thickness(1);
             row.Cursor = Cursors.Hand;
 
@@ -3314,16 +3927,19 @@ namespace ShihabShieldVpn.UI
             g.Children.Add(flag);
 
             string relayWord = hub.TotalServers == 1 ? "1 Relay" : (hub.TotalServers + " Relays");
-            string fastTag = hub.StreamingCapableCount > 0 ? (" • " + hub.StreamingCapableCount + " 4K Fast") : string.Empty;
+            string fastTag = hub.StreamingNodeCount > 0 ? (" • " + hub.StreamingNodeCount + " 4K Fast") : string.Empty;
             string ovpnTag = hub.OpenVpnProfileCount > 0 ? (" • " + hub.OpenVpnProfileCount + " .ovpn") : string.Empty;
             string bestEp = hub.BestNode != null ? hub.BestNode.EffectiveDialAddress : "MS-SSTP TLS";
+            string speedPart = hub.BestSpeedMbps >= 1.0
+                ? string.Format(CultureInfo.InvariantCulture, " • Up to {0:0.0} Mbps", hub.BestSpeedMbps)
+                : (hub.BestNode != null ? (" • " + hub.BestNode.ProtocolBadgeText) : string.Empty);
             string sub = string.Format(
-                "{0}{1}{2} • Best {3} • Up to {4:0.0} Mbps",
+                "{0}{1}{2} • Best {3}{4}",
                 relayWord,
                 fastTag,
                 ovpnTag,
                 bestEp,
-                Math.Max(1.0, hub.BestSpeedMbps));
+                speedPart);
 
             StackPanel titleLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             titleLine.Children.Add(new TextBlock
@@ -3331,7 +3947,7 @@ namespace ShihabShieldVpn.UI
                 Text = hub.CountryLong,
                 FontSize = 13.2,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = Brushes.White
+                Foreground = BrushHex(isLight ? "#0F172A" : "#FFFFFF")
             });
             if (!string.IsNullOrEmpty(hub.CityName))
             {
@@ -3339,14 +3955,14 @@ namespace ShihabShieldVpn.UI
                 {
                     Text = "  •  " + hub.CityName + " (" + hub.RegionGroup + ")",
                     FontSize = 11.0,
-                    Foreground = BrushHex("#7DD3FC"),
+                    Foreground = BrushHex(isLight ? "#0284C7" : "#7DD3FC"),
                     VerticalAlignment = VerticalAlignment.Center
                 });
             }
 
             StackPanel st = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             st.Children.Add(titleLine);
-            st.Children.Add(new TextBlock { Text = sub, FontSize = 11.0, Foreground = BrushHex("#8A93A2") });
+            st.Children.Add(new TextBlock { Text = sub, FontSize = 11.0, Foreground = BrushHex(isLight ? "#64748B" : "#8A93A2") });
             Grid.SetColumn(st, 1);
             g.Children.Add(st);
 
@@ -3354,16 +3970,16 @@ namespace ShihabShieldVpn.UI
             Border pill = new Border
             {
                 CornerRadius = new CornerRadius(5),
-                Background = BrushHex("#242A35"),
+                Background = BrushHex(isLight ? "#E2E8F0" : "#242A35"),
                 Padding = new Thickness(8, 3, 8, 3),
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(8, 0, 0, 0),
-                Child = new TextBlock { Text = pingShown + " ms", FontSize = 11.0, FontWeight = FontWeights.SemiBold, Foreground = BrushHex("#38BDF8") }
+                Child = new TextBlock { Text = pingShown + " ms", FontSize = 11.0, FontWeight = FontWeights.SemiBold, Foreground = BrushHex(isLight ? "#0284C7" : "#38BDF8") }
             };
             Grid.SetColumn(pill, 2);
             g.Children.Add(pill);
 
-            Button browseNodesBtn = CreateActionPillButton("Nodes ▸", "#242A35", "#CBD5E1");
+            Button browseNodesBtn = CreateActionPillButton("Nodes ▸", isLight ? "#E2E8F0" : "#242A35", isLight ? "#334155" : "#CBD5E1");
             browseNodesBtn.Margin = new Thickness(6, 0, 0, 0);
             browseNodesBtn.Padding = new Thickness(8, 4, 8, 4);
             browseNodesBtn.FontSize = 11.0;
@@ -3425,12 +4041,17 @@ namespace ShihabShieldVpn.UI
             string rightMetric,
             bool isSelected)
         {
+            bool isLight = IsLightTheme();
             Border row = new Border();
             row.Margin = new Thickness(2, 2, 2, 3);
             row.Padding = new Thickness(10, 8, 10, 8);
             row.CornerRadius = new CornerRadius(7);
-            row.Background = isSelected ? BrushHex("#1E2C3E") : BrushHex("#191C22");
-            row.BorderBrush = isSelected ? BrushHex("#1DA1F2") : BrushHex("#252A33");
+            row.Background = isSelected
+                ? BrushHex(isLight ? "#DBEAFE" : "#1E2C3E")
+                : BrushHex(isLight ? "#F8FAFC" : "#191C22");
+            row.BorderBrush = isSelected
+                ? BrushHex("#1DA1F2")
+                : BrushHex(isLight ? "#E2E8F0" : "#252A33");
             row.BorderThickness = new Thickness(1);
             row.Cursor = Cursors.Hand;
 
@@ -3448,19 +4069,19 @@ namespace ShihabShieldVpn.UI
             g.Children.Add(flag);
 
             StackPanel st = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            st.Children.Add(new TextBlock { Text = title, FontSize = 13.0, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White });
-            st.Children.Add(new TextBlock { Text = subtitle, FontSize = 11.0, Foreground = BrushHex("#8A93A2") });
+            st.Children.Add(new TextBlock { Text = title, FontSize = 13.0, FontWeight = FontWeights.SemiBold, Foreground = BrushHex(isLight ? "#0F172A" : "#FFFFFF") });
+            st.Children.Add(new TextBlock { Text = subtitle, FontSize = 11.0, Foreground = BrushHex(isLight ? "#64748B" : "#8A93A2") });
             Grid.SetColumn(st, 1);
             g.Children.Add(st);
 
             Border pill = new Border
             {
                 CornerRadius = new CornerRadius(5),
-                Background = BrushHex("#242A35"),
+                Background = BrushHex(isLight ? "#E2E8F0" : "#242A35"),
                 Padding = new Thickness(8, 3, 8, 3),
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(8, 0, 0, 0),
-                Child = new TextBlock { Text = rightMetric, FontSize = 11.0, FontWeight = FontWeights.SemiBold, Foreground = BrushHex("#38BDF8") }
+                Child = new TextBlock { Text = rightMetric, FontSize = 11.0, FontWeight = FontWeights.SemiBold, Foreground = BrushHex(isLight ? "#0284C7" : "#38BDF8") }
             };
             Grid.SetColumn(pill, 2);
             g.Children.Add(pill);
@@ -3599,12 +4220,24 @@ namespace ShihabShieldVpn.UI
                 rawUser = string.Empty;
             }
 
-            // Option 4: Custom HTTP / HTTPS System Proxy (PAC / Auth Bridge)
-            if (_privProtoCombo.SelectedIndex == 4)
+            // Option 4: HTTP/HTTPS System Proxy; Option 5: SOCKS5 System Proxy (or explicit socks5:// URI)
+            bool isSocks5Choice = _privProtoCombo.SelectedIndex == 5 ||
+                                  rawInput.StartsWith("socks5://", StringComparison.OrdinalIgnoreCase) ||
+                                  rawInput.StartsWith("socks5h://", StringComparison.OrdinalIgnoreCase);
+
+            if (_privProtoCombo.SelectedIndex == 4 || isSocks5Choice)
             {
+                string proxyUri = rawInput;
+                if (isSocks5Choice &&
+                    !proxyUri.StartsWith("socks5://", StringComparison.OrdinalIgnoreCase) &&
+                    !proxyUri.StartsWith("socks5h://", StringComparison.OrdinalIgnoreCase))
+                {
+                    proxyUri = "socks5://" + proxyUri;
+                }
+
                 string resolvedPlainPass;
                 ShihabResult<ShihabVpnServerNode> proxyRes = ShihabConfigParsers.ParseShihabCustomProxyProfile(
-                    rawInput,
+                    proxyUri,
                     rawTitle,
                     rawUser,
                     _privPassInput.Password,
@@ -3629,7 +4262,7 @@ namespace ShihabShieldVpn.UI
                 _privPskInput.Password = string.Empty;
                 _privateEditorDrawer.Visibility = Visibility.Collapsed;
 
-                AppendShihabEngineLog("SYSTEM", "Saved Private HTTP/HTTPS System Proxy profile: " + proxyNode.DisplayName);
+                AppendShihabEngineLog("SYSTEM", "Saved Private " + proxyNode.ProtocolBadgeText + " profile: " + proxyNode.DisplayName);
                 RebuildShihabServerRows();
                 RefreshAllShihabViews();
                 return;
@@ -3670,7 +4303,7 @@ namespace ShihabShieldVpn.UI
 
             string profileTitle = string.IsNullOrWhiteSpace(rawTitle) ? ("Private - " + cleanHost) : rawTitle;
             string inferredCc = ShihabConfigParsers.LookupShihabCountryCodeByName(profileTitle);
-            if (inferredCc == "GL")
+            if (inferredCc == "ZZ")
             {
                 inferredCc = "PV";
             }
@@ -3760,8 +4393,10 @@ namespace ShihabShieldVpn.UI
             if (_shihabConfig == null) return;
 
             bool prevExtended = _shihabConfig.ShowExtendedCatalog;
+            bool prevProxyFeeds = _shihabConfig.EnableProxyRelayFeeds;
             if (_chkDynamicIpRotation != null) _shihabConfig.DynamicIpRotation = _chkDynamicIpRotation.IsChecked == true;
             if (_chkExtendedCatalog != null) _shihabConfig.ShowExtendedCatalog = _chkExtendedCatalog.IsChecked == true;
+            if (_chkEnableProxyFeeds != null) _shihabConfig.EnableProxyRelayFeeds = _chkEnableProxyFeeds.IsChecked == true;
 
             if (_chkAutoReconnectKs != null) _shihabConfig.KillSwitchAutoReconnect = _chkAutoReconnectKs.IsChecked == true;
             if (_chkStrictFirewallKs != null) _shihabConfig.StrictFirewallKillSwitch = _chkStrictFirewallKs.IsChecked == true;
@@ -3794,7 +4429,7 @@ namespace ShihabShieldVpn.UI
             UpdateRegionAndSpeedFilterVisuals();
             RefreshAllShihabViews();
 
-            if (prevExtended != _shihabConfig.ShowExtendedCatalog)
+            if (prevExtended != _shihabConfig.ShowExtendedCatalog || prevProxyFeeds != _shihabConfig.EnableProxyRelayFeeds)
             {
                 TriggerShihabRelayRefreshAsync(false);
             }
@@ -3914,6 +4549,8 @@ namespace ShihabShieldVpn.UI
         private Dictionary<string, object> BuildCompanionStatusOnUiThread()
         {
             Dictionary<string, object> d = new Dictionary<string, object>();
+            d["version"] = "1.4.0";
+            d["themeMode"] = _shihabConfig != null && !string.IsNullOrEmpty(_shihabConfig.ThemeMode) ? _shihabConfig.ThemeMode : "dark";
             d["state"] = _shihabState.ToString();
             d["connected"] = _shihabState == ShihabConnectionState.Connected;
             d["dynamicIpRotation"] = _shihabConfig != null && _shihabConfig.DynamicIpRotation;
@@ -4054,10 +4691,12 @@ namespace ShihabShieldVpn.UI
                 {
                     ShihabResult<List<ShihabVpnServerNode>> liveRes = await _shihabRelayService.RefreshShihabPublicRelaysAsync(
                         false,
-                        _shihabConfig.ShowExtendedCatalog);
+                        _shihabConfig.ShowExtendedCatalog,
+                        _shihabConfig.EnableProxyRelayFeeds);
                     if (liveRes.IsSuccess && liveRes.Value != null && liveRes.Value.Count > 0)
                     {
                         _shihabPublicNodes = liveRes.Value;
+                        UpdateGlobeCountryMarkers();
                         _shihabResolvedTarget = _shihabRelayService.ResolveBestShihabTargetNode(_shihabConfig, _shihabPublicNodes);
                         List<ShihabCountryHubSummary> countries = ShihabPublicRelayService.BuildShihabCountrySummaries(_shihabPublicNodes);
                         string msg = string.Format(
@@ -4158,59 +4797,63 @@ namespace ShihabShieldVpn.UI
         }
 
         // =====================================================================
-        // UI FACTORY HELPERS
+        // UI FACTORY HELPERS (THEME-AWARE VIA DYNAMICRESOURCES)
         // =====================================================================
         private static Border CreateBentoCard()
         {
-            return new Border
+            Border b = new Border
             {
-                Background = BrushHex("#1D2026"),
-                BorderBrush = BrushHex("#282D37"),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(16, 14, 16, 14)
+                Padding = new Thickness(16, 13, 16, 13)
             };
+            b.SetResourceReference(Border.BackgroundProperty, "ShihabBgCard");
+            b.SetResourceReference(Border.BorderBrushProperty, "ShihabBorder");
+            return b;
         }
 
         private static TextBlock CreateCardHeaderTitle(string text)
         {
-            return new TextBlock
+            TextBlock tb = new TextBlock
             {
                 Text = text,
                 FontSize = 13.0,
-                Foreground = BrushHex("#9BA3B2"),
                 VerticalAlignment = VerticalAlignment.Center
             };
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
+            return tb;
         }
 
         private static Border CreateCardCornerInfoBadge(string tooltip)
         {
+            TextBlock iconTxt = new TextBlock
+            {
+                Text = "i",
+                FontSize = 10.0,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, -0.5, 0, 0)
+            };
+            iconTxt.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
+
             Border b = new Border
             {
                 Width = 17,
                 Height = 17,
                 CornerRadius = new CornerRadius(8.5),
-                BorderBrush = BrushHex("#555E6E"),
                 BorderThickness = new Thickness(1.1),
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center,
                 ToolTip = tooltip,
-                Child = new TextBlock
-                {
-                    Text = "i",
-                    FontSize = 10.0,
-                    Foreground = BrushHex("#8A93A2"),
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, -0.5, 0, 0)
-                }
+                Child = iconTxt
             };
+            b.SetResourceReference(Border.BorderBrushProperty, "ShihabBorderInput");
             return b;
         }
 
         private static Grid BuildMetricRow(string labelText, string initialVal, out TextBlock valueOut)
         {
-            Grid g = new Grid { Margin = new Thickness(0, 11, 0, 0) };
+            Grid g = new Grid { Margin = new Thickness(0, 10, 0, 0) };
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -4226,26 +4869,28 @@ namespace ShihabShieldVpn.UI
 
         private static TextBlock CreateMetricLabel(string text)
         {
-            return new TextBlock
+            TextBlock tb = new TextBlock
             {
                 Text = text,
                 FontSize = 13.0,
-                Foreground = BrushHex("#9AA3B2"),
                 VerticalAlignment = VerticalAlignment.Center
             };
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
+            return tb;
         }
 
         private static TextBlock CreateMetricRightValue(string text)
         {
-            return new TextBlock
+            TextBlock tb = new TextBlock
             {
                 Text = text,
                 FontSize = 13.5,
                 FontWeight = FontWeights.Bold,
-                Foreground = Brushes.White,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center
             };
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextPrimary");
+            return tb;
         }
 
         private static Button CreateActionPillButton(string label, string bgHex, string fgHex)
@@ -4276,9 +4921,128 @@ namespace ShihabShieldVpn.UI
         }
 
         private static Style _shihabDarkComboStyle;
+        private static Style _shihabLightComboStyle;
 
-        private static ComboBox CreateDarkComboBox(double height)
+        private static Style GetThemeComboStyle(bool isLight)
         {
+            if (isLight)
+            {
+                if (_shihabLightComboStyle == null)
+                {
+                    const string lightComboXaml = @"
+<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+       xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+       TargetType='ComboBox'>
+  <Setter Property='Foreground' Value='#0F172A'/>
+  <Setter Property='Background' Value='#FFFFFF'/>
+  <Setter Property='BorderBrush' Value='#94A3B8'/>
+  <Setter Property='BorderThickness' Value='1'/>
+  <Setter Property='FontSize' Value='12'/>
+  <Setter Property='SnapsToDevicePixels' Value='True'/>
+  <Setter Property='ItemContainerStyle'>
+    <Setter.Value>
+      <Style TargetType='ComboBoxItem'>
+        <Setter Property='Foreground' Value='#0F172A'/>
+        <Setter Property='Background' Value='#FFFFFF'/>
+        <Setter Property='Padding' Value='10,6'/>
+        <Setter Property='Cursor' Value='Hand'/>
+        <Setter Property='Template'>
+          <Setter.Value>
+            <ControlTemplate TargetType='ComboBoxItem'>
+              <Border x:Name='Bd' Background='{TemplateBinding Background}' Padding='{TemplateBinding Padding}'>
+                <ContentPresenter VerticalAlignment='Center'/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property='IsHighlighted' Value='True'>
+                  <Setter TargetName='Bd' Property='Background' Value='#E0F2FE'/>
+                  <Setter Property='Foreground' Value='#0369A1'/>
+                </Trigger>
+                <Trigger Property='IsSelected' Value='True'>
+                  <Setter TargetName='Bd' Property='Background' Value='#DBEAFE'/>
+                  <Setter Property='Foreground' Value='#0284C7'/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+    </Setter.Value>
+  </Setter>
+  <Setter Property='Template'>
+    <Setter.Value>
+      <ControlTemplate TargetType='ComboBox'>
+        <Grid>
+          <ToggleButton x:Name='DropDownToggle'
+                        Focusable='False'
+                        ClickMode='Press'
+                        Cursor='Hand'
+                        IsChecked='{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}'>
+            <ToggleButton.Template>
+              <ControlTemplate TargetType='ToggleButton'>
+                <Border x:Name='MainBd'
+                        Background='#FFFFFF'
+                        BorderBrush='#94A3B8'
+                        BorderThickness='1'
+                        CornerRadius='6'>
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width='*'/>
+                      <ColumnDefinition Width='28'/>
+                    </Grid.ColumnDefinitions>
+                    <Path Grid.Column='1'
+                          Data='M 0,0 L 4.5,4.5 L 9,0'
+                          Stroke='#475569'
+                          StrokeThickness='1.5'
+                          HorizontalAlignment='Center'
+                          VerticalAlignment='Center'/>
+                  </Grid>
+                </Border>
+                <ControlTemplate.Triggers>
+                  <Trigger Property='IsMouseOver' Value='True'>
+                    <Setter TargetName='MainBd' Property='BorderBrush' Value='#0284C7'/>
+                  </Trigger>
+                  <Trigger Property='IsChecked' Value='True'>
+                    <Setter TargetName='MainBd' Property='BorderBrush' Value='#1DA1F2'/>
+                  </Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </ToggleButton.Template>
+          </ToggleButton>
+          <ContentPresenter IsHitTestVisible='False'
+                            Margin='10,0,30,0'
+                            VerticalAlignment='Center'
+                            HorizontalAlignment='Left'
+                            Content='{TemplateBinding SelectionBoxItem}'
+                            ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}'
+                            ContentStringFormat='{TemplateBinding SelectionBoxItemStringFormat}'/>
+          <Popup x:Name='PART_Popup'
+                 Placement='Bottom'
+                 AllowsTransparency='True'
+                 Focusable='False'
+                 IsOpen='{TemplateBinding IsDropDownOpen}'
+                 PopupAnimation='Slide'>
+            <Border MinWidth='{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}'
+                    MaxHeight='{TemplateBinding MaxDropDownHeight}'
+                    Margin='0,2,0,0'
+                    Background='#FFFFFF'
+                    BorderBrush='#CBD5E1'
+                    BorderThickness='1'
+                    CornerRadius='6'>
+              <ScrollViewer VerticalScrollBarVisibility='Auto'>
+                <StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Contained'/>
+              </ScrollViewer>
+            </Border>
+          </Popup>
+        </Grid>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>";
+                    _shihabLightComboStyle = (Style)XamlReader.Parse(lightComboXaml);
+                }
+                return _shihabLightComboStyle;
+            }
+
             if (_shihabDarkComboStyle == null)
             {
                 const string comboStyleXaml = @"
@@ -4392,34 +5156,41 @@ namespace ShihabShieldVpn.UI
 </Style>";
                 _shihabDarkComboStyle = (Style)XamlReader.Parse(comboStyleXaml);
             }
+            return _shihabDarkComboStyle;
+        }
 
+        private ComboBox CreateDarkComboBox(double height)
+        {
             return new ComboBox
             {
                 Height = height,
-                Style = _shihabDarkComboStyle
+                Style = GetThemeComboStyle(IsLightTheme())
             };
         }
 
         private static TextBox CreateDarkTextBox(string initialText)
         {
-            return new TextBox
+            TextBox tb = new TextBox
             {
                 Text = initialText ?? string.Empty,
                 Height = 28,
                 Padding = new Thickness(7, 4, 7, 4),
-                Background = BrushHex("#14171D"),
-                Foreground = Brushes.White,
-                CaretBrush = Brushes.White,
-                BorderBrush = BrushHex("#2E3542"),
                 BorderThickness = new Thickness(1),
                 FontSize = 12.0
             };
+            tb.SetResourceReference(TextBox.BackgroundProperty, "ShihabBgInput");
+            tb.SetResourceReference(TextBox.ForegroundProperty, "ShihabTextPrimary");
+            tb.SetResourceReference(TextBox.CaretBrushProperty, "ShihabTextPrimary");
+            tb.SetResourceReference(TextBox.BorderBrushProperty, "ShihabBorderInput");
+            return tb;
         }
 
         private static StackPanel WrapLabeledField(string label, UIElement input)
         {
             StackPanel sp = new StackPanel();
-            sp.Children.Add(new TextBlock { Text = label, FontSize = 10.8, Foreground = BrushHex("#8E96A4"), Margin = new Thickness(0, 0, 0, 3) });
+            TextBlock lbl = new TextBlock { Text = label, FontSize = 10.8, Margin = new Thickness(0, 0, 0, 3) };
+            lbl.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextMuted");
+            sp.Children.Add(lbl);
             sp.Children.Add(input);
             return sp;
         }
@@ -4433,15 +5204,16 @@ namespace ShihabShieldVpn.UI
 
         private static CheckBox CreateStyledCheckBox(string text, bool isChecked)
         {
+            TextBlock tb = new TextBlock
+            {
+                Text = text,
+                FontSize = 12.0,
+                TextWrapping = TextWrapping.Wrap
+            };
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "ShihabTextSecondary");
             return new CheckBox
             {
-                Content = new TextBlock
-                {
-                    Text = text,
-                    FontSize = 12.0,
-                    Foreground = BrushHex("#DCE3EE"),
-                    TextWrapping = TextWrapping.Wrap
-                },
+                Content = tb,
                 IsChecked = isChecked,
                 Margin = new Thickness(0, 8, 0, 2),
                 Cursor = Cursors.Hand

@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MASTER VPN PRO — Full-Screen 3D Dashboard</title>
+  <link rel="icon" type="image/png" href="icons/icon48.png" />
+  <link rel="stylesheet" href="dashboard.css" />
+</head>
+<body>
+  <div class="dash-shell">
+    <!-- Left 76px Vertical Nav Rail -->
+    <aside class="dash-rail">
+      <div class="rail-top">
+        <div class="rail-logo-wrap" title="MASTER VPN PRO v1.4.0">
+          <img src="icons/icon48.png" alt="MASTER VPN PRO" class="rail-logo" />
+          <span class="rail-ver">v1.4</span>
+        </div>
+
+        <nav class="rail-nav" aria-label="Dashboard sections">
+          <button class="rail-item active" data-view="vpn" title="VPN & 3D Cyber Shield">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="9"/>
+              <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>
+            </svg>
+            <span>VPN</span>
+          </button>
+
+          <button class="rail-item" data-view="audit" title="IP Audit, Speed & Activity Logs">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0"/>
+            </svg>
+            <span>IP &amp; Logs</span>
+          </button>
+
+          <button class="rail-item" data-view="settings" title="Shield & Split-Tunnel Settings">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            </svg>
+            <span>Settings</span>
+          </button>
+
+          <button class="rail-item" data-view="about" title="About MASTER VPN PRO">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="9"/>
+              <path d="M12 16v-4M12 8h.01"/>
+            </svg>
+            <span>About</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="rail-bottom">
+        <button id="btnDashRefresh" class="rail-util-btn" title="Refresh Public Relays & Desktop Bridge">↻</button>
+        <button id="btnDashTheme" class="rail-util-btn" title="Toggle Dark / Light Theme">☀</button>
+      </div>
+    </aside>
+
+    <!-- Right Workspace Column -->
+    <div class="dash-content">
+      <!-- Conditional Update Banner (Read-Only GitHub Releases) -->
+      <div id="dashUpdateBanner" class="update-banner" style="display:none;">
+        <div class="update-banner-text">
+          <span class="badge-amber">UPDATE</span>
+          <span id="dashUpdateMsg">A newer MASTER VPN PRO release is available on GitHub Releases.</span>
+        </div>
+        <a id="dashUpdateLink" class="glass-btn amber" href="https://github.com/sshihabb007/MASTER-VPN-PRO/releases/latest" target="_blank" rel="noopener noreferrer">
+          View Release ↗
+        </a>
+      </div>
+
+      <!-- VIEW 1: VPN (SPLIT-SCREEN 3D STAGE + 420px SERVER CATALOG) -->
+      <section class="dash-view active" id="viewVpn">
+        <div class="vpn-split">
+          <!-- Left 3D Cyber Stage -->
+          <div class="stage-pane">
+            <!-- Top Floating Origin -> Exit Route Bar & Camera Controls -->
+            <div class="stage-top-bar">
+              <div class="route-bar glass-panel">
+                <div class="route-end">
+                  <img id="routeOrigFlag" class="flag-img" alt="Origin" />
+                  <div class="route-meta">
+                    <span class="route-lbl">ORIGIN</span>
+                    <span id="routeOrigIp" class="route-ip mono">Detecting...</span>
+                  </div>
+                </div>
+                <div class="route-arrow" id="routeArrowPill">──▶</div>
+                <div class="route-end">
+                  <img id="routeExitFlag" class="flag-img" alt="Exit" />
+                  <div class="route-meta">
+                    <span class="route-lbl" id="routeExitLabel">TARGET / EXIT</span>
+                    <span id="routeExitIp" class="route-ip mono">—</span>
+                  </div>
+                </div>
+                <button id="btnQuickVerifyIp" class="glass-btn sm">Verify IP</button>
+              </div>
+
+              <div class="cam-bar glass-panel">
+                <button class="cam-pill active" data-cam="3D">3D Globe</button>
+                <button class="cam-pill" data-cam="Shield">3D Shield</button>
+                <button class="cam-pill" data-cam="Orbit">Auto-Orbit</button>
+                <button class="cam-pill" data-cam="2D">2D Map</button>
+              </div>
+            </div>
+
+            <!-- Interactive Full-Stage 3D Globe & Cyber Shield Canvas -->
+            <div class="canvas-stage-wrap">
+              <canvas id="dashGlobeCanvas"></canvas>
+              <div id="globeTooltip" class="globe-tooltip" style="display:none;">
+                <img id="ttFlag" class="flag-img sm" alt="" />
+                <div>
+                  <div id="ttTitle" class="tt-title">United States</div>
+                  <div id="ttSub" class="tt-sub">New York • Click to select • Double-click to connect</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Bottom Glass Connect Console -->
+            <div class="connect-console glass-panel">
+              <div class="console-left">
+                <button id="dashPowerOrb" class="hero-orb" title="Connect / Disconnect MASTER VPN PRO">
+                  <svg id="dashOrbSvg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                    <path d="M12 3v8M7.05 5.6a7.5 7.5 0 1 0 9.9 0"/>
+                  </svg>
+                </button>
+                <div class="console-status">
+                  <div class="status-row-top">
+                    <span id="dashConnBadge" class="status-chip">● Disconnected</span>
+                    <span id="dashProtoChip" class="proto-chip">AUTO BRIDGE</span>
+                  </div>
+                  <h1 id="dashHeadline" class="console-headline">Ready to Shield Browser</h1>
+                  <p id="dashStatusSub" class="console-sub">Select any of 250 ISO gateways or click the orb to connect.</p>
+                </div>
+              </div>
+
+              <div class="console-metrics">
+                <div class="c-metric">
+                  <span class="c-lbl">Session</span>
+                  <span id="dashSessionTimer" class="c-val mono">00:00:00</span>
+                </div>
+                <div class="c-metric">
+                  <span class="c-lbl">Speed / Peak</span>
+                  <span id="dashSpeedMetric" class="c-val mono">0.0 Mbps</span>
+                </div>
+                <div class="c-metric">
+                  <span class="c-lbl">1-RTT Ping</span>
+                  <span id="dashPingMetric" class="c-val mono">24 ms</span>
+                </div>
+              </div>
+
+              <div class="console-right">
+                <div class="active-country-card">
+                  <img id="consoleFlag" class="flag-img lg" alt="Active country" />
+                  <div class="active-country-info">
+                    <div class="active-country-name">
+                      <span id="consoleCountryName">Auto — Fastest</span>
+                      <span id="console4kBadge" class="badge-4k" style="display:none;">4K</span>
+                    </div>
+                    <div id="consoleCountrySub" class="active-country-sub">Global Relay</div>
+                  </div>
+                </div>
+                <button id="btnDashRotateIp" class="glass-btn cyan">↻ Rotate IP</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right 420px Server Catalog Sidebar -->
+          <aside class="catalog-sidebar">
+            <div class="catalog-hdr">
+              <div>
+                <h2 class="catalog-title">Global Server Catalog</h2>
+                <div id="catCountSub" class="catalog-sub">Loading 250-ISO hubs &amp; live relays...</div>
+              </div>
+              <div class="catalog-hdr-actions">
+                <button id="btnToggleCatalogScope" class="pill-btn" title="Switch between 147 Official Hubs and full 250 ISO Catalog">147 Hubs</button>
+                <button id="btnDashAddPriv" class="glass-btn sm cyan">+ Private</button>
+              </div>
+            </div>
+
+            <div class="search-wrap">
+              <input id="catSearchInput" class="glass-input" type="text" placeholder="Search 250 countries, cities, ISO codes, or IPs..." />
+              <button id="btnClearSearch" class="search-clear" title="Clear search" style="display:none;">✕</button>
+            </div>
+
+            <div class="filter-tabs">
+              <button class="filter-tab active" data-stream="all">All Servers</button>
+              <button class="filter-tab" data-stream="streaming">Streaming &amp; 4K</button>
+            </div>
+
+            <div class="pill-strip">
+              <button class="pill-btn active" data-srvmode="countries">Countries</button>
+              <button class="pill-btn" data-srvmode="proxies">Open Proxies</button>
+              <button class="pill-btn" data-srvmode="ovpn">.ovpn Export</button>
+              <button class="pill-btn" data-srvmode="private">Private</button>
+            </div>
+
+            <div class="pill-strip">
+              <button class="pill-btn active" data-reg="ALL">ALL</button>
+              <button class="pill-btn" data-reg="Americas">Americas</button>
+              <button class="pill-btn" data-reg="EMEA">EMEA</button>
+              <button class="pill-btn" data-reg="Asia & Oceania">Asia &amp; Oceania</button>
+            </div>
+
+            <!-- Collapsible Private Proxy Creator -->
+            <div id="dashPrivDrawer" class="priv-drawer glass-panel" style="display:none;">
+              <div class="priv-drawer-title">Add Private Proxy (HTTP / HTTPS / SOCKS5)</div>
+              <div class="priv-grid-2">
+                <input id="dPrivTitle" class="glass-input sm" placeholder="Label (e.g. Frankfurt Private)" />
+                <select id="dPrivScheme" class="glass-select sm">
+                  <option value="HTTP">HTTP</option>
+                  <option value="HTTPS">HTTPS (TLS)</option>
+                  <option value="SOCKS5">SOCKS5</option>
+                  <option value="SOCKS4">SOCKS4</option>
+                </select>
+              </div>
+              <div class="priv-grid-3">
+                <input id="dPrivHost" class="glass-input sm" placeholder="proxy.example.com" />
+                <input id="dPrivPort" class="glass-input sm" placeholder="8080" value="8080" />
+                <input id="dPrivCc" class="glass-input sm" placeholder="ISO (US)" maxlength="2" />
+              </div>
+              <div class="priv-grid-3">
+                <input id="dPrivUser" class="glass-input sm" placeholder="Username (opt)" />
+                <input id="dPrivPass" type="password" class="glass-input sm" placeholder="Password (opt)" />
+                <button id="btnDashSavePriv" class="glass-btn sm emerald">Save</button>
+              </div>
+            </div>
+
+            <div id="catListHost" class="catalog-list"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- VIEW 2: IP AUDIT & STRUCTURED ACTIVITY LOGS -->
+      <section class="dash-view" id="viewAudit">
+        <div class="page-scroll">
+          <div class="page-hdr">
+            <div>
+              <h1 class="page-title">Live GeoIP Audit, Speed &amp; Activity Logs</h1>
+              <p class="page-sub">4-provider parallel GeoIP verification (Cloudflare, 2ip.io, ipwho.is, GeoSurf) + real W3C ResourceTiming 1-RTT telemetry.</p>
+            </div>
+            <div class="page-actions">
+              <button id="btnAuditSpeed" class="glass-btn cyan">Run Speed Test</button>
+              <button id="btnAuditVerify" class="glass-btn">Verify IP Now</button>
+            </div>
+          </div>
+
+          <div class="audit-hero glass-panel">
+            <div class="audit-hero-left">
+              <img id="auditHeroFlag" class="flag-img xl" alt="Exit country" />
+              <div>
+                <div class="audit-hero-kicker">
+                  <span>OBSERVED EXIT IPv4</span>
+                  <span id="auditLeakBadge" class="status-chip">AUDITING</span>
+                  <span id="auditMismatchBadge" class="badge-amber" style="display:none;">GEO MISMATCH</span>
+                </div>
+                <div class="audit-ip-row">
+                  <span id="auditHeroIp" class="audit-hero-ip mono">Detecting...</span>
+                  <button id="btnCopyExitIp" class="glass-btn sm">Copy IP</button>
+                </div>
+                <div id="auditHeroLoc" class="audit-hero-loc">—</div>
+              </div>
+            </div>
+
+            <div class="audit-clock-card">
+              <div class="c-lbl">COUNTRY LOCAL TIME (LIVE)</div>
+              <div id="auditLiveClock" class="live-clock mono">--:--:-- --</div>
+              <div id="auditTzLabel" class="clock-tz">UTC+00:00</div>
+            </div>
+          </div>
+
+          <!-- Route Bar + 4 Security Audit Tiles -->
+          <div class="audit-route-strip glass-panel">
+            <div class="route-end">
+              <img id="auditOrigFlag" class="flag-img" alt="Origin" />
+              <div>
+                <div class="route-lbl">ORIGIN ISP</div>
+                <div id="auditOrigText" class="route-ip mono">—</div>
+              </div>
+            </div>
+            <div class="route-arrow">══ ENCRYPTED ROUTE ══▶</div>
+            <div class="route-end">
+              <img id="auditExitFlag2" class="flag-img" alt="Exit" />
+              <div>
+                <div class="route-lbl">VERIFIED EGRESS</div>
+                <div id="auditExitText" class="route-ip mono">—</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="audit-tiles-grid">
+            <div class="audit-tile glass-panel">
+              <div class="tile-lbl">ISP / Carrier</div>
+              <div id="tileIsp" class="tile-val">—</div>
+              <div id="tileProvider" class="tile-sub">GeoIP Provider</div>
+            </div>
+            <div class="audit-tile glass-panel">
+              <div class="tile-lbl">ASN / Network</div>
+              <div id="tileAsn" class="tile-val mono">—</div>
+              <div class="tile-sub">Autonomous System</div>
+            </div>
+            <div class="audit-tile glass-panel">
+              <div class="tile-lbl">DNS / Routing Policy</div>
+              <div id="tileRouting" class="tile-val">Fail-Closed PAC</div>
+              <div id="tileSpeedSummary" class="tile-sub">0.0 Mbps • 24 ms RTT</div>
+            </div>
+            <div class="audit-tile glass-panel">
+              <div class="tile-lbl">Real WebRTC Leak Shield</div>
+              <div id="tileWebRtc" class="tile-val emerald-text">ACTIVE</div>
+              <div class="tile-sub">disable_non_proxied_udp</div>
+            </div>
+          </div>
+
+          <!-- Structured Color-Coded Activity Logs -->
+          <div class="logs-panel glass-panel">
+            <div class="logs-toolbar">
+              <div class="logs-title-wrap">
+                <h3>Structured Activity Logs</h3>
+                <div class="pill-strip" id="dashLogFilters">
+                  <button class="pill-btn active" data-logcat="ALL">ALL</button>
+                  <button class="pill-btn" data-logcat="TUNNEL">TUNNEL</button>
+                  <button class="pill-btn" data-logcat="PROXY">PROXY</button>
+                  <button class="pill-btn" data-logcat="VERIFY">VERIFY</button>
+                  <button class="pill-btn" data-logcat="SYSTEM">SYSTEM</button>
+                </div>
+              </div>
+              <button id="btnDashClearLogs" class="glass-btn sm">Clear Logs</button>
+            </div>
+            <div id="dashLogsHost" class="logs-stream"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: SETTINGS -->
+      <section class="dash-view" id="viewSettings">
+        <div class="page-scroll">
+          <div class="page-hdr">
+            <div>
+              <h1 class="page-title">Shield, Automation &amp; Split-Tunnel Settings</h1>
+              <p class="page-sub">All preferences sync instantly with the Chrome/Brave MV3 service worker and active PAC script.</p>
+            </div>
+          </div>
+
+          <div class="settings-grid">
+            <div class="settings-card glass-panel">
+              <h3>Engine &amp; Privacy Shield</h3>
+              <label class="field-lbl" for="dSelEngine">Engine Preference</label>
+              <select id="dSelEngine" class="glass-select">
+                <option value="auto">Auto (Desktop MS-SSTP Bridge → Standalone PAC Proxy)</option>
+                <option value="desktop">Desktop App Only (MasterVpnPro.exe)</option>
+                <option value="browser_proxy">Standalone Browser PAC Proxy Only</option>
+              </select>
+
+              <label class="toggle-row">
+                <input type="checkbox" id="dChkDynRot" />
+                <div>
+                  <strong>Dynamic IP Rotation</strong>
+                  <span>Automatically cycle to a fresh low-latency exit IP on reconnect &amp; rotation.</span>
+                </div>
+              </label>
+
+              <label class="toggle-row">
+                <input type="checkbox" id="dChkWebRtc" />
+                <div>
+                  <strong>Real WebRTC Leak Shield</strong>
+                  <span>Enforces Chrome <code>disable_non_proxied_udp</code> policy while connected.</span>
+                </div>
+              </label>
+
+              <label class="toggle-row">
+                <input type="checkbox" id="dChkBypassLan" />
+                <div>
+                  <strong>LAN &amp; Intranet Bypass</strong>
+                  <span>Bypass private RFC1918 subnets (<code>10.*</code>, <code>172.16-31.*</code>, <code>192.168.*</code>, <code>*.local</code>). Loopback <code>127.0.0.1</code> always stays direct.</span>
+                </div>
+              </label>
+            </div>
+
+            <div class="settings-card glass-panel">
+              <h3>Lifecycle Automation &amp; Appearance</h3>
+
+              <label class="toggle-row">
+                <input type="checkbox" id="dChkAutoStartup" />
+                <div>
+                  <strong>Startup Auto-Connect</strong>
+                  <span>Automatically reconnect your last selected country gateway when the browser launches.</span>
+                </div>
+              </label>
+
+              <label class="toggle-row">
+                <input type="checkbox" id="dChkTabCutoff" />
+                <div>
+                  <strong>Auto-Cutoff on Tab Close</strong>
+                  <span>Automatically disconnect the VPN when the initiating browser tab is closed.</span>
+                </div>
+              </label>
+
+              <label class="toggle-row">
+                <input type="checkbox" id="dChkRestoreStartup" />
+                <div>
+                  <strong>Auto-Cutoff on Browser Restart</strong>
+                  <span>Restore clean direct network on browser startup when Startup Auto-Connect is OFF.</span>
+                </div>
+              </label>
+
+              <div class="settings-inline-grid">
+                <div>
+                  <label class="field-lbl" for="dSelTheme">Theme Mode</label>
+                  <select id="dSelTheme" class="glass-select">
+                    <option value="dark">Cyber Glass Dark</option>
+                    <option value="light">Cyber Glass Light</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-lbl" for="dSelCam">3D Camera Mode</label>
+                  <select id="dSelCam" class="glass-select">
+                    <option value="3D">3D Globe</option>
+                    <option value="Shield">3D Cyber Shield</option>
+                    <option value="Orbit">Auto-Orbit</option>
+                    <option value="2D">2D Map</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-card glass-panel">
+              <h3>Per-Domain Split-Tunneling Bypass</h3>
+              <p class="card-help">Domains listed below bypass the browser proxy and route directly through your ISP.</p>
+              <div class="bypass-input-row">
+                <input id="dTxtBypass" class="glass-input" placeholder="localhost, 127.0.0.1, *.local, bank.example.com" />
+                <button id="btnDashSaveBypass" class="glass-btn cyan">Save</button>
+              </div>
+              <div id="bypassChipsHost" class="chips-wrap"></div>
+            </div>
+
+            <div class="settings-card glass-panel">
+              <h3>Read-Only Release Update Check</h3>
+              <p class="card-help">Checks official GitHub Releases read-only. Never auto-overwrites files or locks out access.</p>
+              <div class="update-status-box">
+                <div><strong>Installed Version:</strong> <span class="mono">v1.4.0</span></div>
+                <div><strong>Latest GitHub Release:</strong> <span id="dUpdateVerTxt" class="mono">Not checked yet</span></div>
+                <div><strong>Last Checked:</strong> <span id="dUpdateCheckedTxt">—</span></div>
+              </div>
+              <div class="update-actions">
+                <button id="btnDashCheckUpdate" class="glass-btn cyan">Check Update</button>
+                <a id="dUpdateRelLink" class="glass-btn" href="https://github.com/sshihabb007/MASTER-VPN-PRO/releases/latest" target="_blank" rel="noopener noreferrer">Open GitHub Releases ↗</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: ABOUT -->
+      <section class="dash-view" id="viewAbout">
+        <div class="page-scroll">
+          <div class="about-hero glass-panel">
+            <img src="icons/icon128.png" alt="MASTER VPN PRO" class="about-logo" />
+            <div>
+              <h1 class="page-title">MASTER VPN PRO — Browser Edition v1.4.0</h1>
+              <p class="about-author">Developed &amp; Engineered by Mehedi Hasan Shihab (sshihabb007)</p>
+              <p class="about-desc">
+                100% open-source Chrome &amp; Brave Manifest V3 companion and standalone VPN shield featuring a 250-ISO country catalog with original procedural SVG flags, interactive 3D Globe &amp; Cyber Shield stage, Desktop MS-SSTP Bridge sync, fail-closed PAC routing, real WebRTC UDP leak protection, 4-provider GeoIP leak verification, and 1-click .ovpn profile export.
+              </p>
+            </div>
+          </div>
+
+          <div class="settings-grid">
+            <div class="settings-card glass-panel">
+              <h3>Developer &amp; Links</h3>
+              <div class="kv-list">
+                <div><span>Developer</span><strong>Mehedi Hasan Shihab</strong></div>
+                <div><span>Portfolio</span><a href="https://sshihabb007.github.io/" target="_blank" rel="noopener noreferrer">https://sshihabb007.github.io/</a></div>
+                <div><span>GitHub</span><a href="https://github.com/sshihabb007" target="_blank" rel="noopener noreferrer">https://github.com/sshihabb007</a></div>
+                <div><span>Repository</span><a href="https://github.com/sshihabb007/MASTER-VPN-PRO" target="_blank" rel="noopener noreferrer">github.com/sshihabb007/MASTER-VPN-PRO</a></div>
+                <div><span>LinkedIn</span><a href="https://www.linkedin.com/in/mehedi-hasan-shihab" target="_blank" rel="noopener noreferrer">linkedin.com/in/mehedi-hasan-shihab</a></div>
+                <div><span>Email</span><a href="mailto:sshihabb007@gmail.com">sshihabb007@gmail.com</a></div>
+              </div>
+            </div>
+
+            <div class="settings-card glass-panel">
+              <h3>Security &amp; Provenance Guarantees</h3>
+              <ul class="sec-list">
+                <li><strong>Fail-Closed PAC Engine:</strong> Never appends silent <code>; DIRECT</code> fallbacks when a gateway drops.</li>
+                <li><strong>Real Chrome WebRTC Shield:</strong> Applies <code>disable_non_proxied_udp</code> via Chrome Privacy API.</li>
+                <li><strong>Honest Telemetry:</strong> Every IP, RTT, and Mbps figure is measured live — zero synthetic counters.</li>
+                <li><strong>MV3 Auth Resilience:</strong> Automatically rehydrates private proxy credentials across Service Worker restarts.</li>
+                <li><strong>Zero Remote Lockout:</strong> Read-only GitHub release check with manual user control.</li>
+              </ul>
+              <div class="copyright-note">Copyright © 2026 Mehedi Hasan Shihab • MIT License</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script src="shihab_countries.js"></script>
+  <script src="shihab_globe.js"></script>
+  <script src="dashboard.js"></script>
+</body>
+</html>

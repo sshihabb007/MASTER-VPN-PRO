@@ -18,7 +18,8 @@ namespace ShihabShieldVpn.Core
         Pptp = 3,
         OpenVpn = 4,
         WireGuard = 5,
-        HttpSystemProxy = 6
+        HttpSystemProxy = 6,
+        Socks5SystemProxy = 7
     }
 
     public enum ShihabDnsPreset
@@ -155,6 +156,11 @@ namespace ShihabShieldVpn.Core
             get { return SpeedBps > 0 ? Math.Round(SpeedBps / 1000000.0, 1) : 0.0; }
         }
 
+        public bool IsStreamingReady
+        {
+            get { return SpeedMbps >= 20.0; }
+        }
+
         public bool HasExportableOpenVpnProfile
         {
             get
@@ -195,6 +201,11 @@ namespace ShihabShieldVpn.Core
                     int p = Port > 0 ? Port : 8080;
                     return bare + ":" + p.ToString(CultureInfo.InvariantCulture);
                 }
+                if (Protocol == ShihabVpnProtocol.Socks5SystemProxy)
+                {
+                    int p = Port > 0 ? Port : 1080;
+                    return bare + ":" + p.ToString(CultureInfo.InvariantCulture);
+                }
                 if (Protocol == ShihabVpnProtocol.AutoSstp && Port > 0 && Port != 443)
                 {
                     return bare + ":" + Port.ToString(CultureInfo.InvariantCulture);
@@ -216,6 +227,7 @@ namespace ShihabShieldVpn.Core
                     case ShihabVpnProtocol.OpenVpn: return "OpenVPN";
                     case ShihabVpnProtocol.WireGuard: return "WireGuard";
                     case ShihabVpnProtocol.HttpSystemProxy: return "HTTP/S Proxy";
+                    case ShihabVpnProtocol.Socks5SystemProxy: return "SOCKS5 Proxy";
                     default: return "VPN";
                 }
             }
@@ -322,6 +334,9 @@ namespace ShihabShieldVpn.Core
         public int TotalServers { get; set; }
         public int VerifiedTcpServers { get; set; }
         public int StreamingCapableCount { get; set; }
+        public int StreamingNodeCount { get; set; }
+        public bool IsStreamingReady { get; set; }
+        public bool HasStreamingHubMeta { get; set; }
         public int OpenVpnProfileCount { get; set; }
         public int BestPingMs { get; set; }
         public double BestSpeedMbps { get; set; }
@@ -336,10 +351,31 @@ namespace ShihabShieldVpn.Core
             TotalServers = 0;
             VerifiedTcpServers = 0;
             StreamingCapableCount = 0;
+            StreamingNodeCount = 0;
+            IsStreamingReady = false;
+            HasStreamingHubMeta = false;
             OpenVpnProfileCount = 0;
             BestPingMs = 999;
             BestSpeedMbps = 0.0;
             BestNode = null;
+        }
+    }
+
+    public sealed class ShihabUpdateCheckResult
+    {
+        public bool HasUpdate { get; set; }
+        public string CurrentVersion { get; set; }
+        public string LatestVersion { get; set; }
+        public string ReleaseUrl { get; set; }
+        public string ReleaseNotes { get; set; }
+
+        public ShihabUpdateCheckResult()
+        {
+            HasUpdate = false;
+            CurrentVersion = string.Empty;
+            LatestVersion = string.Empty;
+            ReleaseUrl = string.Empty;
+            ReleaseNotes = string.Empty;
         }
     }
 
@@ -363,7 +399,9 @@ namespace ShihabShieldVpn.Core
         public bool DisconnectTunnelOnExit { get; set; }
         public bool DynamicIpRotation { get; set; }
         public bool ShowExtendedCatalog { get; set; }
+        public bool EnableProxyRelayFeeds { get; set; }
         public bool StreamingHighSpeedOnly { get; set; }
+        public string ThemeMode { get; set; }
         public ShihabGlobeCameraMode GlobeCameraMode { get; set; }
         public bool SystemProxyArmedOnDisk { get; set; }
         public int SavedProxyEnable { get; set; }
@@ -395,7 +433,9 @@ namespace ShihabShieldVpn.Core
             DisconnectTunnelOnExit = true;
             DynamicIpRotation = true;
             ShowExtendedCatalog = true;
+            EnableProxyRelayFeeds = true;
             StreamingHighSpeedOnly = false;
+            ThemeMode = "dark";
             GlobeCameraMode = ShihabGlobeCameraMode.Globe3D;
             SystemProxyArmedOnDisk = false;
             SavedProxyEnable = 0;

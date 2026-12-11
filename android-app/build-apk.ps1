@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.3.1"
+    [string]$Version = "1.4.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -110,7 +110,7 @@ Write-Host "[2/6] Linking AndroidManifest.xml + resources..."
     --java $GenJavaDir `
     --min-sdk-version 26 `
     --target-sdk-version 34 `
-    --version-code 120 `
+    --version-code 140 `
     --version-name $Version `
     -o $UnalignedApk `
     $ResZip

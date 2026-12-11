@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.3.1"
+    [string]$Version = "1.4.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,6 +17,9 @@ $RequiredFiles = @(
     "popup.html",
     "popup.css",
     "popup.js",
+    "dashboard.html",
+    "dashboard.css",
+    "dashboard.js",
     "shihab_countries.js",
     "shihab_globe.js",
     "icons\icon16.png",

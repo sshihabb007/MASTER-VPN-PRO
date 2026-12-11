@@ -11,6 +11,17 @@ using ShihabShieldVpn.Services;
 
 namespace ShihabShieldVpn.UI
 {
+    public sealed class ShihabGlobeCountryMarker
+    {
+        public string CountryShort { get; set; }
+        public string CountryLong { get; set; }
+        public string CityName { get; set; }
+        public double Latitude { get; set; }
+        public double Longitude { get; set; }
+        public int BestPingMs { get; set; }
+        public int ServerCount { get; set; }
+    }
+
     public sealed class ShihabWorldMapControl : FrameworkElement
     {
         private struct ShihabSphereDot
@@ -19,6 +30,12 @@ namespace ShihabShieldVpn.UI
             public double Y;
             public double Z;
             public bool IsLand;
+        }
+
+        private struct ProjectedCountryMarker
+        {
+            public ShihabGlobeCountryMarker Marker;
+            public Point ScreenPt;
         }
 
         // Simplified continent polygons in normalized (lon: -180..180, lat: -60..80) coordinates
@@ -104,12 +121,18 @@ namespace ShihabShieldVpn.UI
 
         private static readonly ShihabSphereDot[] ShihabSphereDots = BuildFibonacciSphereDots(1120);
 
-        // Pre-frozen brushes for zero-allocation 3D rendering
+        // Pre-frozen brushes for zero-allocation 3D rendering (Dark & Light)
         private static readonly SolidColorBrush OceanDotBrush = CreateFrozenBrush(45, 78, 108, 148);
         private static readonly SolidColorBrush LandDepth0Brush = CreateFrozenBrush(115, 72, 92, 118);
         private static readonly SolidColorBrush LandDepth1Brush = CreateFrozenBrush(165, 88, 116, 148);
         private static readonly SolidColorBrush LandDepth2Brush = CreateFrozenBrush(215, 110, 152, 196);
         private static readonly SolidColorBrush LandConnBrush = CreateFrozenBrush(225, 56, 189, 248);
+
+        private static readonly SolidColorBrush LightOceanDotBrush = CreateFrozenBrush(55, 100, 116, 139);
+        private static readonly SolidColorBrush LightLandDepth0Brush = CreateFrozenBrush(120, 100, 116, 139);
+        private static readonly SolidColorBrush LightLandDepth1Brush = CreateFrozenBrush(175, 71, 85, 105);
+        private static readonly SolidColorBrush LightLandDepth2Brush = CreateFrozenBrush(225, 30, 41, 59);
+        private static readonly SolidColorBrush LightLandConnBrush = CreateFrozenBrush(230, 2, 132, 199);
 
         private double _shihabLat = 38.9;
         private double _shihabLon = -97.0;
@@ -117,6 +140,7 @@ namespace ShihabShieldVpn.UI
         private double _originLon = 90.35;
         private bool _hasOriginPin = false;
         private bool _isConnected = false;
+        private bool _isLightTheme = false;
 
         private ShihabGlobeCameraMode _cameraMode = ShihabGlobeCameraMode.Globe3D;
         private double _camLatDeg = 26.0;
@@ -124,14 +148,24 @@ namespace ShihabShieldVpn.UI
         private double _goalLatDeg = 38.9;
         private double _goalLonDeg = -97.0;
         private bool _userDragging;
+        private bool _dragMoved;
+        private Point _mouseDownPt;
         private Point _lastDragPt;
         private double _animPhase;
         private double _shieldAngleDeg;
         private readonly DispatcherTimer _animTimer;
 
+        private readonly List<ShihabGlobeCountryMarker> _countryMarkers = new List<ShihabGlobeCountryMarker>();
+        private readonly List<ProjectedCountryMarker> _projectedMarkers = new List<ProjectedCountryMarker>();
+        private ShihabGlobeCountryMarker _hoveredMarker;
+        private Point _hoveredScreenPt;
+
+        public event Action<string> CountrySelected;
+        public event Action<string> CountryConnectRequested;
+
         public ShihabWorldMapControl()
         {
-            Height = 148;
+            Height = 136;
             IsHitTestVisible = true;
             Cursor = Cursors.Hand;
             SnapsToDevicePixels = true;
@@ -145,6 +179,29 @@ namespace ShihabShieldVpn.UI
             {
                 UpdateAnimationTimerState();
             };
+        }
+
+        public void SetShihabLightTheme(bool isLight)
+        {
+            _isLightTheme = isLight;
+            InvalidateVisual();
+        }
+
+        public void SetShihabCountryMarkers(IReadOnlyList<ShihabGlobeCountryMarker> markers)
+        {
+            _countryMarkers.Clear();
+            if (markers != null)
+            {
+                int cap = Math.Min(markers.Count, 55);
+                for (int i = 0; i < cap; i++)
+                {
+                    if (markers[i] != null)
+                    {
+                        _countryMarkers.Add(markers[i]);
+                    }
+                }
+            }
+            InvalidateVisual();
         }
 
         private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)
@@ -322,16 +379,62 @@ namespace ShihabShieldVpn.UI
             InvalidateVisual();
         }
 
+        private ShihabGlobeCountryMarker HitTestMarker(Point pt, out Point markerPt)
+        {
+            markerPt = new Point();
+            ShihabGlobeCountryMarker best = null;
+            double bestDistSq = 110.0; // ~10.5 px radius
+
+            for (int i = 0; i < _projectedMarkers.Count; i++)
+            {
+                ProjectedCountryMarker pm = _projectedMarkers[i];
+                double dx = pt.X - pm.ScreenPt.X;
+                double dy = pt.Y - pm.ScreenPt.Y;
+                double d2 = dx * dx + dy * dy;
+                if (d2 < bestDistSq)
+                {
+                    bestDistSq = d2;
+                    best = pm.Marker;
+                    markerPt = pm.ScreenPt;
+                }
+            }
+
+            return best;
+        }
+
         protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
         {
             base.OnMouseLeftButtonDown(e);
+            Point pos = e.GetPosition(this);
+            _mouseDownPt = pos;
+            _lastDragPt = pos;
+            _dragMoved = false;
+
+            if (e.ClickCount >= 2)
+            {
+                Point hitPt;
+                ShihabGlobeCountryMarker hit = HitTestMarker(pos, out hitPt);
+                if (hit != null && CountryConnectRequested != null)
+                {
+                    CountryConnectRequested(hit.CountryShort);
+                    e.Handled = true;
+                    return;
+                }
+            }
+
             if (_cameraMode == ShihabGlobeCameraMode.FlatMap2D)
             {
+                Point hitPt2d;
+                ShihabGlobeCountryMarker hit2d = HitTestMarker(pos, out hitPt2d);
+                if (hit2d != null && CountrySelected != null)
+                {
+                    CountrySelected(hit2d.CountryShort);
+                    e.Handled = true;
+                }
                 return;
             }
+
             _userDragging = true;
-            _lastDragPt = e.GetPosition(this);
-            Cursor = Cursors.SizeAll;
             CaptureMouse();
             e.Handled = true;
         }
@@ -339,20 +442,51 @@ namespace ShihabShieldVpn.UI
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            Point cur = e.GetPosition(this);
+
             if (!_userDragging)
             {
+                Point hitPt;
+                ShihabGlobeCountryMarker hit = HitTestMarker(cur, out hitPt);
+                bool changed = !object.ReferenceEquals(hit, _hoveredMarker);
+                _hoveredMarker = hit;
+                _hoveredScreenPt = hitPt;
+                if (hit != null)
+                {
+                    Cursor = Cursors.Hand;
+                }
+                else
+                {
+                    Cursor = _cameraMode == ShihabGlobeCameraMode.FlatMap2D ? Cursors.Arrow : Cursors.Hand;
+                }
+                if (changed)
+                {
+                    InvalidateVisual();
+                }
                 return;
             }
-            Point cur = e.GetPosition(this);
-            double dx = cur.X - _lastDragPt.X;
-            double dy = cur.Y - _lastDragPt.Y;
-            _lastDragPt = cur;
 
-            _camLonDeg = NormalizeLongitude(_camLonDeg - dx * 0.62);
-            _camLatDeg = Math.Max(-65.0, Math.Min(65.0, _camLatDeg + dy * 0.52));
-            _goalLonDeg = _camLonDeg;
-            _goalLatDeg = _camLatDeg;
-            InvalidateVisual();
+            double distFromDownX = cur.X - _mouseDownPt.X;
+            double distFromDownY = cur.Y - _mouseDownPt.Y;
+            if (!_dragMoved && (distFromDownX * distFromDownX + distFromDownY * distFromDownY) >= 25.0)
+            {
+                _dragMoved = true;
+                _hoveredMarker = null;
+                Cursor = Cursors.SizeAll;
+            }
+
+            if (_dragMoved)
+            {
+                double dx = cur.X - _lastDragPt.X;
+                double dy = cur.Y - _lastDragPt.Y;
+                _lastDragPt = cur;
+
+                _camLonDeg = NormalizeLongitude(_camLonDeg - dx * 0.62);
+                _camLatDeg = Math.Max(-65.0, Math.Min(65.0, _camLatDeg + dy * 0.52));
+                _goalLonDeg = _camLonDeg;
+                _goalLatDeg = _camLatDeg;
+                InvalidateVisual();
+            }
             e.Handled = true;
         }
 
@@ -361,11 +495,41 @@ namespace ShihabShieldVpn.UI
             base.OnMouseLeftButtonUp(e);
             if (_userDragging)
             {
+                bool wasClick = !_dragMoved;
+                Point upPt = e.GetPosition(this);
                 _userDragging = false;
+                _dragMoved = false;
                 Cursor = _cameraMode == ShihabGlobeCameraMode.FlatMap2D ? Cursors.Arrow : Cursors.Hand;
                 ReleaseMouseCapture();
+
+                if (wasClick)
+                {
+                    Point hitPt;
+                    ShihabGlobeCountryMarker hit = HitTestMarker(upPt, out hitPt);
+                    if (hit != null)
+                    {
+                        _goalLatDeg = Math.Max(-52.0, Math.Min(58.0, hit.Latitude * 0.78));
+                        _goalLonDeg = hit.Longitude;
+                        if (CountrySelected != null)
+                        {
+                            CountrySelected(hit.CountryShort);
+                        }
+                    }
+                }
+
                 UpdateAnimationTimerState();
+                InvalidateVisual();
                 e.Handled = true;
+            }
+        }
+
+        protected override void OnMouseLeave(MouseEventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_hoveredMarker != null)
+            {
+                _hoveredMarker = null;
+                InvalidateVisual();
             }
         }
 
@@ -458,26 +622,31 @@ namespace ShihabShieldVpn.UI
 
         private void RenderInteractiveGlobe3D(DrawingContext dc, double w, double h)
         {
+            _projectedMarkers.Clear();
             double cx = w * 0.5;
             double cy = h * 0.50;
-            double r = Math.Min(w * 0.44, h * 0.46);
+            double r = Math.Min(w * 0.43, h * 0.45);
 
-            // Subtle deep-space sphere core + cyan/emerald atmosphere halo
-            RadialGradientBrush sphereBg = new RadialGradientBrush(
-                Color.FromRgb(29, 39, 54),
-                Color.FromRgb(16, 20, 28));
+            // Subtle sphere core + cyan/emerald atmosphere halo (Dark & Light aware)
+            RadialGradientBrush sphereBg = _isLightTheme
+                ? new RadialGradientBrush(Color.FromRgb(235, 243, 252), Color.FromRgb(203, 217, 234))
+                : new RadialGradientBrush(Color.FromRgb(29, 39, 54), Color.FromRgb(16, 20, 28));
             sphereBg.GradientOrigin = new Point(0.36, 0.32);
             sphereBg.Freeze();
 
-            Color rimColor = _isConnected ? Color.FromArgb(120, 16, 185, 129) : Color.FromArgb(95, 56, 189, 248);
-            Pen rimPen = new Pen(new SolidColorBrush(rimColor), 1.15);
+            Color rimColor = _isConnected
+                ? (_isLightTheme ? Color.FromArgb(165, 5, 150, 105) : Color.FromArgb(135, 16, 185, 129))
+                : (_isLightTheme ? Color.FromArgb(145, 2, 132, 199) : Color.FromArgb(105, 56, 189, 248));
+            Pen rimPen = new Pen(new SolidColorBrush(rimColor), 1.2);
             rimPen.Freeze();
 
             SolidColorBrush outerAtmos = new SolidColorBrush(
-                _isConnected ? Color.FromArgb(22, 16, 185, 129) : Color.FromArgb(18, 29, 161, 242));
+                _isConnected
+                    ? (_isLightTheme ? Color.FromArgb(30, 16, 185, 129) : Color.FromArgb(26, 16, 185, 129))
+                    : (_isLightTheme ? Color.FromArgb(24, 2, 132, 199) : Color.FromArgb(20, 29, 161, 242)));
             outerAtmos.Freeze();
 
-            dc.DrawEllipse(outerAtmos, null, new Point(cx, cy), r + 6.5, r + 6.5);
+            dc.DrawEllipse(outerAtmos, null, new Point(cx, cy), r + 7.5, r + 7.5);
             dc.DrawEllipse(sphereBg, rimPen, new Point(cx, cy), r, r);
 
             double lonRad = _camLonDeg * (Math.PI / 180.0);
@@ -487,11 +656,18 @@ namespace ShihabShieldVpn.UI
             double cosLat = Math.Cos(latRad);
             double sinLat = Math.Sin(latRad);
 
-            // Back-half Shield Orbital Rings (behind globe)
+            // Back-half Shield Orbital Rings & Hexagonal Geodesic Aura (behind globe)
             if (_cameraMode == ShihabGlobeCameraMode.Shield3D)
             {
+                DrawShieldHexAura(dc, cx, cy, r);
                 DrawShieldOrbitalRings(dc, cx, cy, r * 1.18, false);
             }
+
+            SolidColorBrush oceanBr = _isLightTheme ? LightOceanDotBrush : OceanDotBrush;
+            SolidColorBrush land0Br = _isLightTheme ? LightLandDepth0Brush : LandDepth0Brush;
+            SolidColorBrush land1Br = _isLightTheme ? LightLandDepth1Brush : LandDepth1Brush;
+            SolidColorBrush land2Br = _isLightTheme ? LightLandDepth2Brush : LandDepth2Brush;
+            SolidColorBrush landConnBr = _isLightTheme ? LightLandConnBrush : LandConnBrush;
 
             // Fibonacci sphere land & ocean dots
             for (int i = 0; i < ShihabSphereDots.Length; i++)
@@ -509,7 +685,7 @@ namespace ShihabShieldVpn.UI
                 {
                     if ((i % 3) == 0 && z > 0.15)
                     {
-                        dc.DrawEllipse(OceanDotBrush, null, pt, 0.75, 0.75);
+                        dc.DrawEllipse(oceanBr, null, pt, 0.75, 0.75);
                     }
                     continue;
                 }
@@ -518,21 +694,24 @@ namespace ShihabShieldVpn.UI
                 double dotRadius;
                 if (z > 0.68)
                 {
-                    landBrush = _isConnected ? LandConnBrush : LandDepth2Brush;
+                    landBrush = _isConnected ? landConnBr : land2Br;
                     dotRadius = 1.55;
                 }
                 else if (z > 0.34)
                 {
-                    landBrush = LandDepth1Brush;
+                    landBrush = land1Br;
                     dotRadius = 1.30;
                 }
                 else
                 {
-                    landBrush = LandDepth0Brush;
+                    landBrush = land0Br;
                     dotRadius = 1.05;
                 }
                 dc.DrawEllipse(landBrush, null, pt, dotRadius, dotRadius);
             }
+
+            // Interactive Country Gateway Markers on front hemisphere
+            DrawInteractiveCountryMarkers3D(dc, cx, cy, r, cosLon, sinLon, cosLat, sinLat);
 
             // Origin -> Target 3D Elevated Route Arc & Traveling Packets
             bool distinctOrigin = _hasOriginPin &&
@@ -552,8 +731,8 @@ namespace ShihabShieldVpn.UI
                 RotateAndProject3D(ox, oy, oz, cx, cy, r, cosLon, sinLon, cosLat, sinLat, out originPt, out originZ);
                 if (originZ > -0.08)
                 {
-                    SolidColorBrush origGlow = CreateFrozenBrush(70, 245, 158, 11);
-                    SolidColorBrush origCore = CreateFrozenBrush(235, 251, 191, 36);
+                    SolidColorBrush origGlow = CreateFrozenBrush(75, 245, 158, 11);
+                    SolidColorBrush origCore = CreateFrozenBrush(240, 245, 158, 11);
                     dc.DrawEllipse(origGlow, null, originPt, 5.5, 5.5);
                     dc.DrawEllipse(origCore, null, originPt, 2.4, 2.4);
                 }
@@ -574,6 +753,106 @@ namespace ShihabShieldVpn.UI
             if (_cameraMode == ShihabGlobeCameraMode.Shield3D)
             {
                 DrawShieldOrbitalRings(dc, cx, cy, r * 1.18, true);
+            }
+
+            // Hover Tooltip Overlay
+            if (_hoveredMarker != null)
+            {
+                DrawHoveredMarkerTooltip(dc, w, h, _hoveredMarker, _hoveredScreenPt);
+            }
+        }
+
+        private void DrawInteractiveCountryMarkers3D(
+            DrawingContext dc,
+            double cx,
+            double cy,
+            double r,
+            double cosLon,
+            double sinLon,
+            double cosLat,
+            double sinLat)
+        {
+            if (_countryMarkers.Count == 0)
+            {
+                return;
+            }
+
+            SolidColorBrush pinGlow = CreateFrozenBrush(_isLightTheme ? (byte)55 : (byte)45, 56, 189, 248);
+            SolidColorBrush pinCore = CreateFrozenBrush(225, _isLightTheme ? (byte)2 : (byte)125, _isLightTheme ? (byte)132 : (byte)211, _isLightTheme ? (byte)199 : (byte)252);
+            SolidColorBrush hovGlow = CreateFrozenBrush(95, 16, 185, 129);
+            SolidColorBrush hovCore = CreateFrozenBrush(255, 52, 211, 153);
+            Pen hovRing = new Pen(Brushes.White, 1.0);
+            hovRing.Freeze();
+
+            for (int i = 0; i < _countryMarkers.Count; i++)
+            {
+                ShihabGlobeCountryMarker m = _countryMarkers[i];
+                double mx, my, mz;
+                LatLonToUnitVector(m.Latitude, m.Longitude, out mx, out my, out mz);
+                Point pt;
+                double z;
+                RotateAndProject3D(mx, my, mz, cx, cy, r, cosLon, sinLon, cosLat, sinLat, out pt, out z);
+                if (z < 0.08)
+                {
+                    continue;
+                }
+
+                ProjectedCountryMarker pm = new ProjectedCountryMarker();
+                pm.Marker = m;
+                pm.ScreenPt = pt;
+                _projectedMarkers.Add(pm);
+
+                bool isHovered = object.ReferenceEquals(m, _hoveredMarker);
+                if (isHovered)
+                {
+                    _hoveredScreenPt = pt;
+                    dc.DrawEllipse(hovGlow, null, pt, 7.2, 7.2);
+                    dc.DrawEllipse(hovCore, hovRing, pt, 3.2, 3.2);
+                }
+                else
+                {
+                    dc.DrawEllipse(pinGlow, null, pt, 3.8, 3.8);
+                    dc.DrawEllipse(pinCore, null, pt, 1.85, 1.85);
+                }
+            }
+        }
+
+        private void DrawShieldHexAura(DrawingContext dc, double cx, double cy, double r)
+        {
+            Color auraBase = _isConnected
+                ? Color.FromRgb(16, 185, 129)
+                : Color.FromRgb(56, 189, 248);
+
+            double pulse = 0.5 + 0.5 * Math.Sin(_animPhase * Math.PI * 2.0);
+            byte outerAlpha = (byte)(24 + (int)(pulse * 22));
+            byte innerAlpha = (byte)(42 + (int)(pulse * 28));
+
+            Pen outerHexPen = new Pen(new SolidColorBrush(Color.FromArgb(outerAlpha, auraBase.R, auraBase.G, auraBase.B)), 1.0);
+            Pen innerHexPen = new Pen(new SolidColorBrush(Color.FromArgb(innerAlpha, auraBase.R, auraBase.G, auraBase.B)), 1.15);
+            outerHexPen.Freeze();
+            innerHexPen.Freeze();
+
+            double[] radii = new double[] { r * 1.12, r * 1.24 };
+            double[] phaseOffsets = new double[] { _shieldAngleDeg * 0.35, -_shieldAngleDeg * 0.25 + 30.0 };
+            Pen[] pens = new Pen[] { innerHexPen, outerHexPen };
+
+            for (int ring = 0; ring < 2; ring++)
+            {
+                double hr = radii[ring];
+                double baseRad = phaseOffsets[ring] * (Math.PI / 180.0);
+                StreamGeometry hex = new StreamGeometry();
+                using (StreamGeometryContext ctx = hex.Open())
+                {
+                    for (int v = 0; v < 6; v++)
+                    {
+                        double ang = baseRad + (v * Math.PI / 3.0);
+                        Point p = new Point(cx + Math.Cos(ang) * hr, cy + Math.Sin(ang) * hr);
+                        if (v == 0) ctx.BeginFigure(p, false, true);
+                        else ctx.LineTo(p, true, true);
+                    }
+                }
+                hex.Freeze();
+                dc.DrawGeometry(null, pens[ring], hex);
             }
         }
 
@@ -657,31 +936,42 @@ namespace ShihabShieldVpn.UI
 
         private void DrawShieldOrbitalRings(DrawingContext dc, double cx, double cy, double orbitR, bool frontHalf)
         {
-            Color ringCol = _isConnected ? Color.FromArgb(frontHalf ? (byte)155 : (byte)55, 52, 211, 153)
-                                         : Color.FromArgb(frontHalf ? (byte)135 : (byte)45, 56, 189, 248);
-            Pen orbitPen = new Pen(new SolidColorBrush(ringCol), frontHalf ? 1.25 : 0.9);
-            orbitPen.DashStyle = new DashStyle(new double[] { 3.0, 3.0 }, _shieldAngleDeg * 0.1);
-            orbitPen.Freeze();
+            double[] tilts = new double[] { 24.0, -30.0, 62.0 };
+            double[] spinDirs = new double[] { 1.0, -1.35, 0.85 };
+            double[] radiusScales = new double[] { 1.0, 1.06, 0.94 };
 
-            double[] tilts = new double[] { 26.0, -32.0 };
             for (int rIdx = 0; rIdx < tilts.Length; rIdx++)
             {
+                byte alpha = frontHalf
+                    ? (rIdx == 2 ? (byte)130 : (byte)165)
+                    : (rIdx == 2 ? (byte)40 : (byte)55);
+                Color ringCol = _isConnected
+                    ? (rIdx == 1 ? Color.FromArgb(alpha, 56, 189, 248) : Color.FromArgb(alpha, 52, 211, 153))
+                    : (rIdx == 1 ? Color.FromArgb(alpha, 99, 102, 241) : Color.FromArgb(alpha, 56, 189, 248));
+
+                Pen orbitPen = new Pen(new SolidColorBrush(ringCol), frontHalf ? 1.25 : 0.85);
+                orbitPen.DashStyle = rIdx == 1
+                    ? new DashStyle(new double[] { 4.0, 2.5 }, -_shieldAngleDeg * 0.12)
+                    : new DashStyle(new double[] { 2.8, 2.8 }, _shieldAngleDeg * 0.10);
+                orbitPen.Freeze();
+
                 double tiltRad = tilts[rIdx] * (Math.PI / 180.0);
-                double spinOffset = (_shieldAngleDeg + rIdx * 110.0) * (Math.PI / 180.0);
+                double spinOffset = (_shieldAngleDeg * spinDirs[rIdx] + rIdx * 115.0) * (Math.PI / 180.0);
+                double ringR = orbitR * radiusScales[rIdx];
 
                 Point prev = new Point();
                 bool hasPrev = false;
-                for (int s = 0; s <= 40; s++)
+                for (int s = 0; s <= 44; s++)
                 {
-                    double a = (s / 40.0) * Math.PI * 2.0 + spinOffset;
+                    double a = (s / 44.0) * Math.PI * 2.0 + spinOffset;
                     double x = Math.Cos(a);
                     double z = Math.Sin(a);
-                    double y = z * Math.Sin(tiltRad) * 0.45;
+                    double y = z * Math.Sin(tiltRad) * 0.44;
                     bool isFront = z >= 0.0;
 
                     Point cur = new Point(
-                        cx + (x * Math.Cos(tiltRad * 0.4) - y * Math.Sin(tiltRad * 0.4)) * orbitR,
-                        cy - (x * Math.Sin(tiltRad * 0.4) + y * Math.Cos(tiltRad * 0.4)) * orbitR);
+                        cx + (x * Math.Cos(tiltRad * 0.42) - y * Math.Sin(tiltRad * 0.42)) * ringR,
+                        cy - (x * Math.Sin(tiltRad * 0.42) + y * Math.Cos(tiltRad * 0.42)) * ringR);
 
                     if (isFront == frontHalf)
                     {
@@ -700,10 +990,58 @@ namespace ShihabShieldVpn.UI
             }
         }
 
+        private void DrawHoveredMarkerTooltip(DrawingContext dc, double w, double h, ShihabGlobeCountryMarker marker, Point anchorPt)
+        {
+            if (marker == null) return;
+
+            int pingShown = (marker.BestPingMs > 0 && marker.BestPingMs < 950) ? marker.BestPingMs : 35;
+            string line1 = string.Format(
+                CultureInfo.InvariantCulture,
+                "{0} {1} ({2}) • {3} ms",
+                marker.CountryShort,
+                marker.CountryLong,
+                string.IsNullOrEmpty(marker.CityName) ? "Gateway" : marker.CityName,
+                pingShown);
+            string line2 = "Click to select • Double-click to connect";
+
+            Typeface tfBold = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+            Typeface tfSub = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+            double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+
+            SolidColorBrush textMain = _isLightTheme ? CreateFrozenBrush(255, 15, 23, 42) : CreateFrozenBrush(255, 241, 245, 249);
+            SolidColorBrush textSub = _isLightTheme ? CreateFrozenBrush(255, 2, 132, 199) : CreateFrozenBrush(255, 125, 211, 252);
+
+            FormattedText ft1 = new FormattedText(line1, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, tfBold, 10.2, textMain, dpi);
+            FormattedText ft2 = new FormattedText(line2, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, tfSub, 9.2, textSub, dpi);
+
+            double padX = 8.0;
+            double padY = 5.0;
+            double boxW = Math.Max(ft1.Width, ft2.Width) + padX * 2.0;
+            double boxH = ft1.Height + ft2.Height + padY * 2.0 + 1.5;
+
+            double bx = anchorPt.X + 10.0;
+            double by = anchorPt.Y - boxH - 6.0;
+            if (bx + boxW > w - 4.0) bx = Math.Max(4.0, anchorPt.X - boxW - 10.0);
+            if (by < 4.0) by = Math.Min(h - boxH - 4.0, anchorPt.Y + 10.0);
+            if (bx < 4.0) bx = 4.0;
+            if (by < 4.0) by = 4.0;
+
+            SolidColorBrush bg = _isLightTheme
+                ? CreateFrozenBrush(242, 255, 255, 255)
+                : CreateFrozenBrush(236, 17, 22, 31);
+            Pen border = new Pen(CreateFrozenBrush(200, _isLightTheme ? (byte)2 : (byte)56, _isLightTheme ? (byte)132 : (byte)189, _isLightTheme ? (byte)199 : (byte)248), 1.0);
+            border.Freeze();
+
+            dc.DrawRoundedRectangle(bg, border, new Rect(bx, by, boxW, boxH), 5.0, 5.0);
+            dc.DrawText(ft1, new Point(bx + padX, by + padY));
+            dc.DrawText(ft2, new Point(bx + padX, by + padY + ft1.Height + 1.5));
+        }
+
         private void RenderFlatMap2D(DrawingContext dc, double w, double h)
         {
-            SolidColorBrush landFill = new SolidColorBrush(Color.FromRgb(43, 47, 55));
-            Pen landStroke = new Pen(new SolidColorBrush(Color.FromRgb(54, 59, 69)), 0.7);
+            _projectedMarkers.Clear();
+            SolidColorBrush landFill = new SolidColorBrush(_isLightTheme ? Color.FromRgb(203, 213, 225) : Color.FromRgb(43, 47, 55));
+            Pen landStroke = new Pen(new SolidColorBrush(_isLightTheme ? Color.FromRgb(148, 163, 184) : Color.FromRgb(54, 59, 69)), 0.7);
             landFill.Freeze();
             landStroke.Freeze();
 
@@ -725,20 +1063,26 @@ namespace ShihabShieldVpn.UI
                 dc.DrawGeometry(landFill, landStroke, geom);
             }
 
-            double[][] hubs = new double[][]
+            SolidColorBrush markerBrush = CreateFrozenBrush(185, _isLightTheme ? (byte)2 : (byte)56, _isLightTheme ? (byte)132 : (byte)189, _isLightTheme ? (byte)199 : (byte)248);
+            SolidColorBrush hovBrush = CreateFrozenBrush(245, 16, 185, 129);
+            for (int i = 0; i < _countryMarkers.Count; i++)
             {
-                new double[] { 38.9, -97.0 },
-                new double[] { 51.2, 10.4 },
-                new double[] { 36.2, 138.2 },
-                new double[] { 36.5, 127.8 },
-                new double[] { 1.35, 103.8 }
-            };
-            SolidColorBrush dimHubBrush = new SolidColorBrush(Color.FromArgb(110, 90, 104, 124));
-            dimHubBrush.Freeze();
-            for (int i = 0; i < hubs.Length; i++)
-            {
-                Point hp = ProjectLatLon2D(hubs[i][0], hubs[i][1], w, h);
-                dc.DrawEllipse(dimHubBrush, null, hp, 2.0, 2.0);
+                ShihabGlobeCountryMarker m = _countryMarkers[i];
+                Point mp = ProjectLatLon2D(m.Latitude, m.Longitude, w, h);
+                ProjectedCountryMarker pm = new ProjectedCountryMarker();
+                pm.Marker = m;
+                pm.ScreenPt = mp;
+                _projectedMarkers.Add(pm);
+                bool isHov = object.ReferenceEquals(m, _hoveredMarker);
+                if (isHov)
+                {
+                    _hoveredScreenPt = mp;
+                    dc.DrawEllipse(hovBrush, null, mp, 3.2, 3.2);
+                }
+                else
+                {
+                    dc.DrawEllipse(markerBrush, null, mp, 1.9, 1.9);
+                }
             }
 
             Point targetPt = ProjectLatLon2D(_shihabLat, _shihabLon, w, h);
@@ -750,7 +1094,7 @@ namespace ShihabShieldVpn.UI
                     (originPt.X + targetPt.X) * 0.5,
                     Math.Min(originPt.Y, targetPt.Y) - Math.Min(32.0, Math.Abs(targetPt.X - originPt.X) * 0.22));
 
-                Color arcCol = _isConnected ? Color.FromArgb(185, 52, 211, 153) : Color.FromArgb(130, 56, 189, 248);
+                Color arcCol = _isConnected ? Color.FromArgb(185, 52, 211, 153) : Color.FromArgb(145, 2, 132, 199);
                 Pen arcPen = new Pen(new SolidColorBrush(arcCol), 1.5);
                 if (!_isConnected)
                 {
@@ -767,7 +1111,7 @@ namespace ShihabShieldVpn.UI
                 arcGeom.Freeze();
                 dc.DrawGeometry(null, arcPen, arcGeom);
 
-                SolidColorBrush origCore = CreateFrozenBrush(230, 251, 191, 36);
+                SolidColorBrush origCore = CreateFrozenBrush(230, 245, 158, 11);
                 dc.DrawEllipse(origCore, null, originPt, 2.5, 2.5);
 
                 if (_isConnected)
@@ -786,6 +1130,11 @@ namespace ShihabShieldVpn.UI
             }
 
             DrawTargetBeacon(dc, targetPt);
+
+            if (_hoveredMarker != null)
+            {
+                DrawHoveredMarkerTooltip(dc, w, h, _hoveredMarker, _hoveredScreenPt);
+            }
         }
 
         private void DrawTargetBeacon(DrawingContext dc, Point targetPt)
@@ -814,11 +1163,18 @@ namespace ShihabShieldVpn.UI
     public sealed class ShihabDailyDataChartControl : FrameworkElement
     {
         private List<ShihabHourlyTrafficBucket> _buckets = new List<ShihabHourlyTrafficBucket>();
+        private bool _isLightTheme = false;
 
         public ShihabDailyDataChartControl()
         {
-            Height = 108;
+            Height = 102;
             SnapsToDevicePixels = true;
+        }
+
+        public void SetShihabLightTheme(bool isLight)
+        {
+            _isLightTheme = isLight;
+            InvalidateVisual();
         }
 
         public void UpdateShihabBuckets(IReadOnlyList<ShihabHourlyTrafficBucket> buckets)
@@ -896,10 +1252,10 @@ namespace ShihabShieldVpn.UI
                 }
             }
 
-            Pen gridPen = new Pen(new SolidColorBrush(Color.FromRgb(42, 46, 54)), 1.0);
-            SolidColorBrush axisTextBrush = new SolidColorBrush(Color.FromRgb(142, 150, 164));
-            SolidColorBrush dlBarBrush = new SolidColorBrush(Color.FromRgb(56, 189, 248));
-            SolidColorBrush ulBarBrush = new SolidColorBrush(Color.FromRgb(29, 122, 252));
+            Pen gridPen = new Pen(new SolidColorBrush(_isLightTheme ? Color.FromRgb(203, 213, 225) : Color.FromRgb(42, 46, 54)), 1.0);
+            SolidColorBrush axisTextBrush = new SolidColorBrush(_isLightTheme ? Color.FromRgb(71, 85, 105) : Color.FromRgb(142, 150, 164));
+            SolidColorBrush dlBarBrush = new SolidColorBrush(_isLightTheme ? Color.FromRgb(2, 132, 199) : Color.FromRgb(56, 189, 248));
+            SolidColorBrush ulBarBrush = new SolidColorBrush(_isLightTheme ? Color.FromRgb(37, 99, 235) : Color.FromRgb(29, 122, 252));
             gridPen.Freeze();
             axisTextBrush.Freeze();
             dlBarBrush.Freeze();

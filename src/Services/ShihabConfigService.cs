@@ -191,6 +191,14 @@ namespace ShihabShieldVpn.Services
             {
                 cfg.CustomSecondaryDns = "1.0.0.1";
             }
+            if (string.Equals(cfg.ThemeMode, "light", StringComparison.OrdinalIgnoreCase))
+            {
+                cfg.ThemeMode = "light";
+            }
+            else
+            {
+                cfg.ThemeMode = "dark";
+            }
             EnsureRolling24HourBuckets(cfg, DateTime.UtcNow);
         }
 

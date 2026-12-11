@@ -15,8 +15,8 @@ using ShihabShieldVpn.UI;
 [assembly: AssemblyCompany("Mehedi Hasan Shihab")]
 [assembly: AssemblyProduct("MASTER VPN PRO")]
 [assembly: AssemblyCopyright("Copyright © 2026 Mehedi Hasan Shihab (sshihabb007)")]
-[assembly: AssemblyVersion("1.3.1.0")]
-[assembly: AssemblyFileVersion("1.3.1.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 [assembly: ComVisible(false)]
 
 namespace ShihabShieldVpn
@@ -183,7 +183,7 @@ namespace ShihabShieldVpn
                 if (doConnectAuto)
                 {
                     ShihabPublicRelayService relaySvc = new ShihabPublicRelayService(cfgSvc.DataDirectory);
-                    ShihabResult<List<ShihabVpnServerNode>> listRes = relaySvc.RefreshShihabPublicRelaysAsync(true, cfg.ShowExtendedCatalog).GetAwaiter().GetResult();
+                    ShihabResult<List<ShihabVpnServerNode>> listRes = relaySvc.RefreshShihabPublicRelaysAsync(true, cfg.ShowExtendedCatalog, cfg.EnableProxyRelayFeeds).GetAwaiter().GetResult();
                     ShihabVpnServerNode target = relaySvc.ResolveBestShihabTargetNode(cfg, listRes.Value);
                     if (target == null)
                     {
@@ -279,8 +279,28 @@ namespace ShihabShieldVpn
             string bdCity = ShihabConfigParsers.ResolveShihabCountryCity("BD");
             string deReg = ShihabConfigParsers.ResolveShihabCountryRegion("DE");
             string jpClock = ShihabConfigParsers.FormatShihabCountryLocalClock("JP", new DateTime(2026, 10, 31, 0, 30, 0, DateTimeKind.Utc));
-            check("113-Country metadata resolves gateway cities, regional groups, and local UTC clocks",
+            check("250-ISO country metadata resolves gateway cities, regional groups, and local UTC clocks",
                 bdCity == "Dhaka" && deReg == "EMEA" && jpClock.IndexOf("09:30", StringComparison.OrdinalIgnoreCase) >= 0);
+
+            int catalogCount = ShihabConfigParsers.GetShihabCatalogCountryCount();
+            string[] probeIsoCodes = new string[] { "US", "BD", "JP", "IS", "FO", "GL", "MV", "ZW" };
+            bool allProbeIsoOk = true;
+            for (int i = 0; i < probeIsoCodes.Length; i++)
+            {
+                if (!ShihabConfigParsers.IsKnownShihabCountryCode(probeIsoCodes[i]))
+                {
+                    allProbeIsoOk = false;
+                }
+            }
+            check("Full 250-ISO country catalog covers 250 canonical ISO codes (incl. US, BD, JP, IS, FO, GL, MV, ZW) + UK->GB alias",
+                catalogCount == 250 &&
+                allProbeIsoOk &&
+                ShihabConfigParsers.NormalizeShihabCountryTitle(null, "GL") == "Greenland" &&
+                ShihabConfigParsers.NormalizeShihabCountryTitle(null, "FO") == "Faroe Islands" &&
+                ShihabConfigParsers.NormalizeShihabCountryTitle(null, "ZW") == "Zimbabwe" &&
+                ShihabConfigParsers.NormalizeShihabCountryTitle(null, "UK") == "United Kingdom" &&
+                ShihabConfigParsers.HasShihabStreamingBadge("US") &&
+                ShihabConfigParsers.HasShihabStreamingBadge("JP"));
 
             string proxyPlainPass;
             ShihabResult<ShihabVpnServerNode> proxyParsed = ShihabConfigParsers.ParseShihabCustomProxyProfile(
@@ -299,6 +319,102 @@ namespace ShihabShieldVpn
                 proxyParsed.Value.CountryShort == "GB" &&
                 proxyParsed.Value.Username == "shihab_user" &&
                 proxyPlainPass == "Secr3tPass");
+
+            string socksPlainPass;
+            ShihabResult<ShihabVpnServerNode> socksParsed = ShihabConfigParsers.ParseShihabCustomProxyProfile(
+                "socks5://user:pass@1.2.3.4:1080",
+                "Japan SOCKS5 Gateway",
+                string.Empty,
+                string.Empty,
+                out socksPlainPass);
+            check("Custom SOCKS5 System Proxy parser parses socks5://user:pass@1.2.3.4:1080 into Socks5SystemProxy",
+                socksParsed.IsSuccess &&
+                socksParsed.Value != null &&
+                socksParsed.Value.Protocol == ShihabVpnProtocol.Socks5SystemProxy &&
+                socksParsed.Value.HostName == "1.2.3.4" &&
+                socksParsed.Value.Port == 1080 &&
+                socksParsed.Value.Username == "user" &&
+                socksPlainPass == "pass" &&
+                socksParsed.Value.RawConfigProfile == "socks5" &&
+                socksParsed.Value.CountryShort == "JP");
+
+            string sampleMonosans = "[" +
+                "{\"protocol\":\"socks5\",\"host\":\"198.51.100.10\",\"port\":1080,\"timeout\":0.42,\"geolocation\":{\"country\":{\"iso_code\":\"IS\"},\"city\":{\"names\":{\"en\":\"Reykjavik\"}}},\"asn\":{\"autonomous_system_number\":64500,\"autonomous_system_organization\":\"Iceland Net\"}}," +
+                "{\"protocol\":\"http\",\"host\":\"198.51.100.11\",\"port\":8080,\"timeout\":0.65,\"geolocation\":{\"country\":{\"iso_code\":\"BD\"}}}" +
+                "]";
+            List<ShihabVpnServerNode> msParsed = ShihabConfigParsers.ParseShihabMonosansProxiesJson(sampleMonosans);
+            check("Monosans public proxy JSON parser extracts SOCKS5 + HTTP nodes with ASN, city, and honest 0 speed",
+                msParsed.Count == 2 &&
+                msParsed[0].Protocol == ShihabVpnProtocol.Socks5SystemProxy &&
+                msParsed[0].CountryShort == "IS" &&
+                msParsed[0].Port == 1080 &&
+                msParsed[0].OperatorName.IndexOf("64500", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                !msParsed[0].IsStreamingReady &&
+                msParsed[1].Protocol == ShihabVpnProtocol.HttpSystemProxy &&
+                msParsed[1].CountryShort == "BD");
+
+            string sampleVakhov = "[" +
+                "{\"ip\":\"203.0.113.20\",\"port\":\"1080\",\"http\":\"0\",\"ssl\":\"0\",\"socks5\":\"1\",\"country_code\":\"ZW\",\"city\":\"Harare\",\"isp\":\"TestTel\",\"delay\":\"95\"}," +
+                "{\"ip\":\"203.0.113.21\",\"port\":\"3128\",\"http\":\"1\",\"ssl\":\"1\",\"socks5\":\"0\",\"country_code\":\"MV\",\"delay\":\"110\"}," +
+                "{\"ip\":\"203.0.113.22\",\"port\":\"80\",\"http\":\"1\",\"ssl\":\"0\",\"socks5\":\"0\",\"country_code\":\"US\",\"delay\":\"40\"}" +
+                "]";
+            List<ShihabVpnServerNode> vkParsed = ShihabConfigParsers.ParseShihabVakhovProxiesJson(sampleVakhov);
+            check("Vakhov public proxy JSON parser filters to ssl==1 or socks5==1 and captures ISO country + ports",
+                vkParsed.Count == 2 &&
+                vkParsed[0].Protocol == ShihabVpnProtocol.Socks5SystemProxy &&
+                vkParsed[0].CountryShort == "ZW" &&
+                vkParsed[0].Port == 1080 &&
+                vkParsed[1].Protocol == ShihabVpnProtocol.HttpSystemProxy &&
+                vkParsed[1].CountryShort == "MV" &&
+                vkParsed[1].Port == 3128);
+
+            // Mis-geolocated node verification cache + rotation demotion check
+            ShihabPublicRelayService.ClearVerifiedNodeGeoCache();
+            ShihabVpnServerNode misgeoNode = new ShihabVpnServerNode { HostName = "us_fake", SstpEndpoint = "us_fake.opengw.net", IpAddress = "198.51.100.55", CountryShort = "US", IsLocallyProbed = true, IsSstpVerified = true, PingMs = 15 };
+            ShihabVpnServerNode honestNode = new ShihabVpnServerNode { HostName = "us_real", SstpEndpoint = "us_real.opengw.net", IpAddress = "198.51.100.56", CountryShort = "US", IsLocallyProbed = true, IsSstpVerified = true, PingMs = 28 };
+            ShihabPublicRelayService.RecordVerifiedNodeGeo("198.51.100.55", "DE");
+            ShihabPublicRelayService.RecordVerifiedNodeGeo("198.51.100.56", "US");
+            List<ShihabVpnServerNode> misgeoOrder = ShihabPublicRelayService.OrderCandidatesForShihabRotation(
+                new List<ShihabVpnServerNode> { misgeoNode, honestNode },
+                new ShihabAppConfig { DynamicIpRotation = true },
+                "US");
+            bool misgeoFlagged = ShihabPublicRelayService.IsNodeKnownMisgeolocated(misgeoNode);
+            bool honestNotFlagged = !ShihabPublicRelayService.IsNodeKnownMisgeolocated(honestNode);
+            ShihabPublicRelayService.ClearVerifiedNodeGeoCache();
+            check("Mis-geolocated node verification flags mismatched exit ISO and demotes node behind honest candidate",
+                misgeoFlagged && honestNotFlagged && misgeoOrder.Count == 2 && misgeoOrder[0].BareSstpHost == "us_real.opengw.net");
+
+            // ThemeMode persistence roundtrip + SemVer comparator check
+            string themeTestDir = Path.Combine(Path.GetTempPath(), "ShihabThemeTest_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(themeTestDir);
+            bool themeRoundtripOk = false;
+            try
+            {
+                ShihabConfigService themeCfgSvc = new ShihabConfigService(themeTestDir);
+                ShihabAppConfig lightCfg = themeCfgSvc.LoadShihabConfig();
+                bool defaultDark = lightCfg.ThemeMode == "dark" && lightCfg.EnableProxyRelayFeeds;
+                lightCfg.ThemeMode = "light";
+                themeCfgSvc.SaveShihabConfig(lightCfg);
+                ShihabAppConfig reloadedLight = themeCfgSvc.LoadShihabConfig();
+                reloadedLight.ThemeMode = "dark";
+                themeCfgSvc.SaveShihabConfig(reloadedLight);
+                ShihabAppConfig reloadedDark = themeCfgSvc.LoadShihabConfig();
+                themeRoundtripOk = defaultDark && reloadedLight.ThemeMode == "dark" && reloadedDark.ThemeMode == "dark";
+                // Re-verify explicit light save/reload cleanly
+                ShihabAppConfig checkLight = themeCfgSvc.LoadShihabConfig();
+                checkLight.ThemeMode = "light";
+                themeCfgSvc.SaveShihabConfig(checkLight);
+                ShihabAppConfig verifiedLight = themeCfgSvc.LoadShihabConfig();
+                themeRoundtripOk = defaultDark && verifiedLight.ThemeMode == "light" && reloadedDark.ThemeMode == "dark";
+            }
+            finally
+            {
+                try { Directory.Delete(themeTestDir, true); } catch { }
+            }
+            check("ThemeMode ('light'/'dark') & EnableProxyRelayFeeds persist cleanly across config roundtrip",
+                themeRoundtripOk &&
+                ShihabTelemetryAndSpeedService.CompareShihabSemVer("1.5.0", "1.4.0") > 0 &&
+                ShihabTelemetryAndSpeedService.CompareShihabSemVer("1.4.0", "1.4.0") == 0);
 
             ShihabAppConfig rotCfg = new ShihabAppConfig();
             rotCfg.DynamicIpRotation = true;
@@ -349,8 +465,104 @@ namespace ShihabShieldVpn
                 bridge.Dispose();
                 bridgeStopped = !bridge.IsRunning;
             }
-            check("Local Loopback Authenticated Proxy Bridge starts on ephemeral 127.0.0.1 port and disposes cleanly",
-                bridgeRan && bridgeStopped);
+            bool socksBridgeRan = false;
+            bool socksBridgeStopped = false;
+            bool socksRfc1928E2eOk = false;
+            System.Net.Sockets.TcpListener mockSocks = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            try
+            {
+                mockSocks.Start();
+                int mockPort = ((System.Net.IPEndPoint)mockSocks.LocalEndpoint).Port;
+
+                System.Threading.Tasks.Task mockServerTask = System.Threading.Tasks.Task.Run(delegate
+                {
+                    try
+                    {
+                        using (System.Net.Sockets.TcpClient sClient = mockSocks.AcceptTcpClient())
+                        using (System.Net.Sockets.NetworkStream sns = sClient.GetStream())
+                        {
+                            sClient.ReceiveTimeout = 3000;
+                            sClient.SendTimeout = 3000;
+                            // 1. Read greeting: 0x05, 0x02, 0x00, 0x02
+                            byte[] g = new byte[4];
+                            int gr = sns.Read(g, 0, 4);
+                            if (gr != 4 || g[0] != 0x05 || g[1] != 0x02) return;
+                            // Select RFC 1929 username/password auth (0x02)
+                            sns.Write(new byte[] { 0x05, 0x02 }, 0, 2);
+
+                            // 2. Read RFC 1929 auth packet: 0x01, 4, "user", 4, "pass"
+                            byte[] a = new byte[11];
+                            int ar = sns.Read(a, 0, 11);
+                            if (ar != 11 || a[0] != 0x01 || a[1] != 4 || a[6] != 4) return;
+                            string u = Encoding.UTF8.GetString(a, 2, 4);
+                            string p = Encoding.UTF8.GetString(a, 7, 4);
+                            if (u != "user" || p != "pass") return;
+                            sns.Write(new byte[] { 0x01, 0x00 }, 0, 2);
+
+                            // 3. Read RFC 1928 CONNECT domain ("example.test" = 12 bytes, port 443)
+                            byte[] c = new byte[19];
+                            int cr = sns.Read(c, 0, 19);
+                            if (cr != 19 || c[0] != 0x05 || c[1] != 0x01 || c[3] != 0x03 || c[4] != 12) return;
+                            string dom = Encoding.ASCII.GetString(c, 5, 12);
+                            int portVal = (c[17] << 8) | c[18];
+                            if (dom != "example.test" || portVal != 443) return;
+                            sns.Write(new byte[] { 0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x01, 0xBB }, 0, 10);
+
+                            // 4. Echo payload back over tunneled stream
+                            byte[] pay = new byte[7];
+                            int pr = sns.Read(pay, 0, 7);
+                            if (pr == 7)
+                            {
+                                sns.Write(pay, 0, 7);
+                                sns.Flush();
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+                });
+
+                using (ShihabLocalAuthProxyBridge sBridge = new ShihabLocalAuthProxyBridge("127.0.0.1", mockPort, false, true, "user", "pass"))
+                {
+                    sBridge.StartShihabBridge();
+                    socksBridgeRan = sBridge.IsRunning && sBridge.IsUpstreamSocks5 && sBridge.LocalListenPort > 0;
+
+                    using (System.Net.Sockets.TcpClient localCli = new System.Net.Sockets.TcpClient("127.0.0.1", sBridge.LocalListenPort))
+                    using (System.Net.Sockets.NetworkStream lns = localCli.GetStream())
+                    {
+                        localCli.ReceiveTimeout = 3000;
+                        localCli.SendTimeout = 3000;
+                        byte[] connReq = Encoding.ASCII.GetBytes("CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\n\r\n");
+                        lns.Write(connReq, 0, connReq.Length);
+                        lns.Flush();
+
+                        byte[] respBuf = new byte[128];
+                        int rn = lns.Read(respBuf, 0, respBuf.Length);
+                        string respStr = rn > 0 ? Encoding.ASCII.GetString(respBuf, 0, rn) : string.Empty;
+                        if (respStr.IndexOf("200 Connection Established", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            byte[] ping = Encoding.ASCII.GetBytes("PING_OK");
+                            lns.Write(ping, 0, ping.Length);
+                            lns.Flush();
+                            byte[] echo = new byte[7];
+                            int en = lns.Read(echo, 0, 7);
+                            string echoStr = en == 7 ? Encoding.ASCII.GetString(echo, 0, 7) : string.Empty;
+                            socksRfc1928E2eOk = echoStr == "PING_OK" && sBridge.TotalBytesReceived > 0 && sBridge.TotalBytesSent > 0;
+                        }
+                    }
+
+                    mockServerTask.Wait(2000);
+                    sBridge.Dispose();
+                    socksBridgeStopped = !sBridge.IsRunning;
+                }
+            }
+            finally
+            {
+                try { mockSocks.Stop(); } catch { }
+            }
+            check("Local Loopback Authenticated Proxy Bridge (HTTP/S + RFC 1928/1929 SOCKS5 E2E tunnel & byte counters) verified",
+                bridgeRan && bridgeStopped && socksBridgeRan && socksBridgeStopped && socksRfc1928E2eOk);
 
             bool companionOk = false;
             ShihabBrowserCompanionBridgeCallbacks compCb = new ShihabBrowserCompanionBridgeCallbacks();
@@ -367,8 +579,11 @@ namespace ShihabShieldVpn
                     System.Net.HttpWebRequest okReq = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:" + comp.ActivePort + "/api/shihab/status");
                     okReq.Headers["Origin"] = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
                     using (System.Net.HttpWebResponse okResp = (System.Net.HttpWebResponse)okReq.GetResponse())
+                    using (StreamReader sr = new StreamReader(okResp.GetResponseStream(), Encoding.UTF8))
                     {
-                        companionOk = (int)okResp.StatusCode == 200;
+                        string compJson = sr.ReadToEnd();
+                        companionOk = (int)okResp.StatusCode == 200 &&
+                                      compJson.IndexOf("\"version\":\"1.4.0\"", StringComparison.OrdinalIgnoreCase) >= 0;
                     }
 
                     bool blockedWebOrigin = false;

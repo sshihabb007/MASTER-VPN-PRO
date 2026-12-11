@@ -239,7 +239,7 @@ namespace ShihabShieldVpn.Services
                         req.Timeout = 4500;
                         req.ReadWriteTimeout = 4500;
                         req.Proxy = WebRequest.GetSystemWebProxy();
-                        req.UserAgent = "ShihabShieldVPN/1.2";
+                        req.UserAgent = "MASTER-VPN-PRO/1.4.0";
                         using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                         using (Stream s = resp.GetResponseStream())
                         using (StreamReader sr = new StreamReader(s, Encoding.ASCII))
@@ -269,30 +269,29 @@ namespace ShihabShieldVpn.Services
                 Stopwatch sw = Stopwatch.StartNew();
                 ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
 
-                string ipv4Egress = ResolveShihabPublicIpv4Async().GetAwaiter().GetResult();
+                ShihabGeoIpReport report = RaceFourPublicGeoIpProviders();
 
-                ShihabGeoIpReport report = TryFetchIpWhoIs(ipv4Egress);
                 if (report == null)
                 {
-                    report = TryFetchIpInfoJson(ipv4Egress);
-                }
-                if (report == null)
-                {
-                    report = TryFetchCloudflareTrace();
-                    if (report != null && !string.IsNullOrEmpty(ipv4Egress))
+                    string ipv4Egress = ResolveShihabPublicIpv4Async().GetAwaiter().GetResult();
+                    if (!string.IsNullOrEmpty(ipv4Egress))
                     {
-                        report.IpAddress = ipv4Egress;
+                        report = TryFetchIpWhoIs(ipv4Egress, CancellationToken.None);
+                        if (report == null)
+                        {
+                            report = TryFetchIpInfoJson(ipv4Egress, CancellationToken.None);
+                        }
+                        if (report == null)
+                        {
+                            report = new ShihabGeoIpReport();
+                            report.IpAddress = ipv4Egress;
+                            report.CountryShort = "ZZ";
+                            report.CountryLong = "Verified Egress";
+                            report.City = "Internet Gateway";
+                            report.Isp = "Active Route";
+                            report.SourceProvider = "ipify";
+                        }
                     }
-                }
-                if (report == null && !string.IsNullOrEmpty(ipv4Egress))
-                {
-                    report = new ShihabGeoIpReport();
-                    report.IpAddress = ipv4Egress;
-                    report.CountryShort = "GL";
-                    report.CountryLong = "Verified Egress";
-                    report.City = "Internet Gateway";
-                    report.Isp = "Active Route";
-                    report.SourceProvider = "ipify";
                 }
 
                 sw.Stop();
@@ -302,6 +301,7 @@ namespace ShihabShieldVpn.Services
                 }
 
                 if (report.CountryShort == "UK") report.CountryShort = "GB";
+                if (string.IsNullOrEmpty(report.CountryShort)) report.CountryShort = "ZZ";
                 if (string.IsNullOrEmpty(report.CountryLong) || report.CountryLong == "Global Relay")
                 {
                     report.CountryLong = ShihabConfigParsers.NormalizeShihabCountryTitle(null, report.CountryShort);
@@ -327,7 +327,7 @@ namespace ShihabShieldVpn.Services
 
                 bool hasConcreteExpectedIso =
                     expectedClean.Length == 2 &&
-                    expectedClean != "GL" &&
+                    expectedClean != "ZZ" &&
                     expectedClean != "PV" &&
                     expectedClean != "WG" &&
                     expectedClean != "OV" &&
@@ -335,7 +335,7 @@ namespace ShihabShieldVpn.Services
 
                 if (hasConcreteExpectedIso &&
                     !string.IsNullOrEmpty(report.CountryShort) &&
-                    report.CountryShort != "GL" &&
+                    report.CountryShort != "ZZ" &&
                     !string.Equals(report.CountryShort, expectedClean, StringComparison.OrdinalIgnoreCase))
                 {
                     report.GeoMismatch = true;
@@ -345,14 +345,242 @@ namespace ShihabShieldVpn.Services
             });
         }
 
-        private static ShihabGeoIpReport TryFetchIpWhoIs(string targetIp)
+        private static ShihabGeoIpReport RaceFourPublicGeoIpProviders()
+        {
+            using (CancellationTokenSource raceCts = new CancellationTokenSource(6500))
+            {
+                CancellationToken ct = raceCts.Token;
+
+                Task<ShihabGeoIpReport> t2Ip = Task.Run(delegate { return TryFetch2IpIo(ct); });
+                Task<ShihabGeoIpReport> tIpWho = Task.Run(delegate { return TryFetchIpWhoIs(string.Empty, ct); });
+                Task<ShihabGeoIpReport> tGeoSurf = Task.Run(delegate { return TryFetchGeoSurf(ct); });
+                Task<ShihabGeoIpReport> tCfTrace = Task.Run(delegate { return TryFetchCloudflareTrace(ct); });
+
+                List<Task<ShihabGeoIpReport>> pending = new List<Task<ShihabGeoIpReport>>();
+                pending.Add(t2Ip);
+                pending.Add(tIpWho);
+                pending.Add(tGeoSurf);
+                pending.Add(tCfTrace);
+
+                ShihabGeoIpReport cfFallback = null;
+                Stopwatch cfGraceSw = null;
+
+                while (pending.Count > 0)
+                {
+                    int waitMs = 6500;
+                    if (cfFallback != null && cfGraceSw != null)
+                    {
+                        int rem = 1200 - (int)cfGraceSw.ElapsedMilliseconds;
+                        if (rem <= 0)
+                        {
+                            break;
+                        }
+                        waitMs = rem;
+                    }
+
+                    Task<Task<ShihabGeoIpReport>> anyTask = Task.WhenAny(pending);
+                    Task timeoutTask = Task.Delay(waitMs);
+                    Task winner = Task.WhenAny(anyTask, timeoutTask).GetAwaiter().GetResult();
+                    if (winner != anyTask)
+                    {
+                        break;
+                    }
+
+                    Task<ShihabGeoIpReport> finished = anyTask.GetAwaiter().GetResult();
+                    pending.Remove(finished);
+
+                    if (finished.IsFaulted || finished.IsCanceled)
+                    {
+                        continue;
+                    }
+
+                    ShihabGeoIpReport cand = finished.Result;
+                    if (cand == null || string.IsNullOrEmpty(cand.IpAddress))
+                    {
+                        continue;
+                    }
+
+                    bool isCfBare = string.Equals(cand.SourceProvider, "cloudflare-trace", StringComparison.OrdinalIgnoreCase);
+                    if (!isCfBare && !string.IsNullOrEmpty(cand.CountryShort) && cand.CountryShort != "ZZ")
+                    {
+                        try { raceCts.Cancel(); } catch { }
+                        return cand;
+                    }
+
+                    if (isCfBare && cfFallback == null)
+                    {
+                        cfFallback = cand;
+                        cfGraceSw = Stopwatch.StartNew();
+                    }
+                }
+
+                try { raceCts.Cancel(); } catch { }
+
+                if (cfFallback != null)
+                {
+                    // Enrich fast Cloudflare trace result via ipwho.is/<ip> for full ISP/ASN/city telemetry
+                    using (CancellationTokenSource enrichCts = new CancellationTokenSource(3200))
+                    {
+                        ShihabGeoIpReport enriched = TryFetchIpWhoIs(cfFallback.IpAddress, enrichCts.Token);
+                        if (enriched != null && !string.IsNullOrEmpty(enriched.IpAddress))
+                        {
+                            enriched.SourceProvider = "cloudflare-trace + ipwho.is";
+                            return enriched;
+                        }
+                    }
+                    return cfFallback;
+                }
+
+                return null;
+            }
+        }
+
+        private static ShihabGeoIpReport TryFetch2IpIo(CancellationToken ct)
+        {
+            try
+            {
+                string json = HttpGetSmallText("https://api.2ip.io/", 4500, ct);
+                if (string.IsNullOrWhiteSpace(json)) return null;
+
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> d = ser.DeserializeObject(json) as Dictionary<string, object>;
+                if (d == null) return null;
+
+                string ip = ReadStr(d, "ip");
+                if (string.IsNullOrEmpty(ip)) return null;
+
+                string cc = ReadStr(d, "code").ToUpperInvariant();
+                if (string.IsNullOrEmpty(cc)) cc = ReadStr(d, "country_code").ToUpperInvariant();
+                if (cc == "UK") cc = "GB";
+
+                string countryName = ReadStr(d, "country");
+                if (string.IsNullOrEmpty(cc) && !string.IsNullOrEmpty(countryName))
+                {
+                    string lookedUp = ShihabConfigParsers.LookupShihabCountryCodeByName(countryName);
+                    if (lookedUp != "ZZ") cc = lookedUp;
+                }
+
+                ShihabGeoIpReport r = new ShihabGeoIpReport();
+                r.IpAddress = ip;
+                r.CountryShort = string.IsNullOrEmpty(cc) ? "ZZ" : cc;
+                r.CountryLong = ShihabConfigParsers.NormalizeShihabCountryTitle(countryName, r.CountryShort);
+                r.City = ReadStr(d, "city");
+                r.Latitude = ReadDouble(d, "lat", ReadDouble(d, "latitude", 0.0));
+                r.Longitude = ReadDouble(d, "lon", ReadDouble(d, "longitude", 0.0));
+                if (Math.Abs(r.Latitude) < 0.01 && Math.Abs(r.Longitude) < 0.01)
+                {
+                    double lat, lon;
+                    ShihabConfigParsers.ResolveShihabCountryCoordinates(r.CountryShort, out lat, out lon);
+                    r.Latitude = lat;
+                    r.Longitude = lon;
+                }
+
+                if (d.ContainsKey("asn") && d["asn"] is Dictionary<string, object>)
+                {
+                    Dictionary<string, object> asnObj = (Dictionary<string, object>)d["asn"];
+                    string asnId = ReadStr(asnObj, "id");
+                    string asnName = ReadStr(asnObj, "name");
+                    if (!string.IsNullOrEmpty(asnId))
+                    {
+                        r.Asn = asnId.StartsWith("AS", StringComparison.OrdinalIgnoreCase) ? asnId : ("AS" + asnId);
+                    }
+                    r.Isp = !string.IsNullOrEmpty(asnName) ? asnName : ReadStr(asnObj, "hosting");
+                }
+                else
+                {
+                    string asnStr = ReadStr(d, "asn");
+                    if (!string.IsNullOrEmpty(asnStr))
+                    {
+                        r.Asn = asnStr.StartsWith("AS", StringComparison.OrdinalIgnoreCase) ? asnStr : ("AS" + asnStr);
+                    }
+                    r.Isp = ReadStr(d, "isp");
+                    if (string.IsNullOrEmpty(r.Isp)) r.Isp = ReadStr(d, "org");
+                }
+
+                r.SourceProvider = "api.2ip.io";
+                return r;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static ShihabGeoIpReport TryFetchGeoSurf(CancellationToken ct)
+        {
+            try
+            {
+                string json = HttpGetSmallText("https://geo.geosurf.io/", 4500, ct);
+                if (string.IsNullOrWhiteSpace(json)) return null;
+
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> d = ser.DeserializeObject(json) as Dictionary<string, object>;
+                if (d == null) return null;
+
+                string ip = ReadStr(d, "ip");
+                if (string.IsNullOrEmpty(ip)) ip = ReadStr(d, "query");
+                if (string.IsNullOrEmpty(ip)) return null;
+
+                string cc = ReadStr(d, "country_code").ToUpperInvariant();
+                if (string.IsNullOrEmpty(cc)) cc = ReadStr(d, "country").ToUpperInvariant();
+                if (string.IsNullOrEmpty(cc)) cc = ReadStr(d, "code").ToUpperInvariant();
+                if (cc.Length > 2)
+                {
+                    string mapped = ShihabConfigParsers.LookupShihabCountryCodeByName(cc);
+                    cc = mapped != "ZZ" ? mapped : string.Empty;
+                }
+                if (cc == "UK") cc = "GB";
+
+                ShihabGeoIpReport r = new ShihabGeoIpReport();
+                r.IpAddress = ip;
+                r.CountryShort = string.IsNullOrEmpty(cc) ? "ZZ" : cc;
+                r.CountryLong = ShihabConfigParsers.NormalizeShihabCountryTitle(ReadStr(d, "country_name"), r.CountryShort);
+                r.City = ReadStr(d, "city");
+                r.Latitude = ReadDouble(d, "latitude", ReadDouble(d, "lat", 0.0));
+                r.Longitude = ReadDouble(d, "longitude", ReadDouble(d, "lon", 0.0));
+                if (Math.Abs(r.Latitude) < 0.01 && Math.Abs(r.Longitude) < 0.01)
+                {
+                    double lat, lon;
+                    ShihabConfigParsers.ResolveShihabCountryCoordinates(r.CountryShort, out lat, out lon);
+                    r.Latitude = lat;
+                    r.Longitude = lon;
+                }
+
+                r.Isp = ReadStr(d, "isp");
+                if (string.IsNullOrEmpty(r.Isp)) r.Isp = ReadStr(d, "org");
+                string asnVal = ReadStr(d, "asn");
+                if (string.IsNullOrEmpty(asnVal)) asnVal = ReadStr(d, "as");
+                if (!string.IsNullOrEmpty(asnVal))
+                {
+                    int sp = asnVal.IndexOf(' ');
+                    if (sp > 1 && asnVal.StartsWith("AS", StringComparison.OrdinalIgnoreCase))
+                    {
+                        r.Asn = asnVal.Substring(0, sp).Trim();
+                        if (string.IsNullOrEmpty(r.Isp)) r.Isp = asnVal.Substring(sp + 1).Trim();
+                    }
+                    else
+                    {
+                        r.Asn = asnVal.StartsWith("AS", StringComparison.OrdinalIgnoreCase) ? asnVal : ("AS" + asnVal);
+                    }
+                }
+
+                r.SourceProvider = "geo.geosurf.io";
+                return r;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static ShihabGeoIpReport TryFetchIpWhoIs(string targetIp, CancellationToken ct)
         {
             try
             {
                 string url = string.IsNullOrWhiteSpace(targetIp)
                     ? "https://ipwho.is/"
                     : ("https://ipwho.is/" + Uri.EscapeDataString(targetIp.Trim()));
-                string json = HttpGetSmallText(url, 4500);
+                string json = HttpGetSmallText(url, 4500, ct);
                 if (string.IsNullOrWhiteSpace(json)) return null;
 
                 JavaScriptSerializer ser = new JavaScriptSerializer();
@@ -372,7 +600,7 @@ namespace ShihabShieldVpn.Services
 
                 ShihabGeoIpReport r = new ShihabGeoIpReport();
                 r.IpAddress = ip;
-                r.CountryShort = string.IsNullOrEmpty(cc) ? "GL" : cc;
+                r.CountryShort = string.IsNullOrEmpty(cc) ? "ZZ" : cc;
                 r.CountryLong = ShihabConfigParsers.NormalizeShihabCountryTitle(ReadStr(d, "country"), r.CountryShort);
                 r.City = ReadStr(d, "city");
                 r.Latitude = ReadDouble(d, "latitude", 0.0);
@@ -407,14 +635,14 @@ namespace ShihabShieldVpn.Services
             }
         }
 
-        private static ShihabGeoIpReport TryFetchIpInfoJson(string targetIp)
+        private static ShihabGeoIpReport TryFetchIpInfoJson(string targetIp, CancellationToken ct)
         {
             try
             {
                 string url = string.IsNullOrWhiteSpace(targetIp)
                     ? "https://ipinfo.io/json"
                     : ("https://ipinfo.io/" + Uri.EscapeDataString(targetIp.Trim()) + "/json");
-                string json = HttpGetSmallText(url, 4200);
+                string json = HttpGetSmallText(url, 4200, ct);
                 if (string.IsNullOrWhiteSpace(json)) return null;
 
                 JavaScriptSerializer ser = new JavaScriptSerializer();
@@ -429,7 +657,7 @@ namespace ShihabShieldVpn.Services
 
                 ShihabGeoIpReport r = new ShihabGeoIpReport();
                 r.IpAddress = ip;
-                r.CountryShort = string.IsNullOrEmpty(cc) ? "GL" : cc;
+                r.CountryShort = string.IsNullOrEmpty(cc) ? "ZZ" : cc;
                 r.CountryLong = ShihabConfigParsers.NormalizeShihabCountryTitle(null, r.CountryShort);
                 r.City = ReadStr(d, "city");
 
@@ -474,11 +702,11 @@ namespace ShihabShieldVpn.Services
             }
         }
 
-        private static ShihabGeoIpReport TryFetchCloudflareTrace()
+        private static ShihabGeoIpReport TryFetchCloudflareTrace(CancellationToken ct)
         {
             try
             {
-                string txt = HttpGetSmallText("https://www.cloudflare.com/cdn-cgi/trace", 4000);
+                string txt = HttpGetSmallText("https://www.cloudflare.com/cdn-cgi/trace", 4000, ct);
                 if (string.IsNullOrWhiteSpace(txt)) return null;
 
                 string ip = string.Empty;
@@ -507,7 +735,7 @@ namespace ShihabShieldVpn.Services
 
                 ShihabGeoIpReport r = new ShihabGeoIpReport();
                 r.IpAddress = ip;
-                r.CountryShort = string.IsNullOrEmpty(loc) ? "GL" : loc;
+                r.CountryShort = string.IsNullOrEmpty(loc) ? "ZZ" : loc;
                 r.CountryLong = ShihabConfigParsers.NormalizeShihabCountryTitle(null, r.CountryShort);
                 r.City = ShihabConfigParsers.ResolveShihabCountryCity(r.CountryShort);
                 r.Isp = "Cloudflare Edge Trace";
@@ -522,16 +750,135 @@ namespace ShihabShieldVpn.Services
             }
         }
 
-        private static string HttpGetSmallText(string url, int timeoutMs)
+        public Task<ShihabResult<ShihabUpdateCheckResult>> CheckForShihabGitHubUpdateAsync(string currentVersion)
         {
+            return Task.Run(delegate
+            {
+                Stopwatch sw = Stopwatch.StartNew();
+                string curClean = NormalizeSemVerString(currentVersion);
+                if (string.IsNullOrEmpty(curClean)) curClean = "1.4.0";
+
+                try
+                {
+                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/sshihabb007/MASTER-VPN-PRO/releases/latest");
+                    req.Method = "GET";
+                    req.Timeout = 6000;
+                    req.ReadWriteTimeout = 6000;
+                    req.Proxy = WebRequest.GetSystemWebProxy();
+                    req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                    req.Accept = "application/vnd.github+json";
+                    req.UserAgent = "MASTER-VPN-PRO/1.4.0";
+
+                    string json;
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (Stream s = resp.GetResponseStream())
+                    using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
+                    {
+                        json = sr.ReadToEnd();
+                    }
+
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    Dictionary<string, object> d = ser.DeserializeObject(json) as Dictionary<string, object>;
+                    if (d == null)
+                    {
+                        sw.Stop();
+                        return ShihabResult<ShihabUpdateCheckResult>.Fail("UPDATE_PARSE_ERROR", "Unexpected GitHub Releases response.", sw.ElapsedMilliseconds);
+                    }
+
+                    string tag = ReadStr(d, "tag_name");
+                    string latestClean = NormalizeSemVerString(tag);
+                    string htmlUrl = ReadStr(d, "html_url");
+                    if (string.IsNullOrEmpty(htmlUrl) ||
+                        !htmlUrl.StartsWith("https://github.com/sshihabb007/MASTER-VPN-PRO/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        htmlUrl = "https://github.com/sshihabb007/MASTER-VPN-PRO/releases";
+                    }
+
+                    string notes = ReadStr(d, "body");
+                    if (notes.Length > 500)
+                    {
+                        notes = notes.Substring(0, 500).Trim() + "...";
+                    }
+
+                    ShihabUpdateCheckResult res = new ShihabUpdateCheckResult();
+                    res.CurrentVersion = curClean;
+                    res.LatestVersion = string.IsNullOrEmpty(latestClean) ? curClean : latestClean;
+                    res.ReleaseUrl = htmlUrl;
+                    res.ReleaseNotes = notes;
+                    res.HasUpdate = !string.IsNullOrEmpty(latestClean) && CompareShihabSemVer(latestClean, curClean) > 0;
+
+                    sw.Stop();
+                    return ShihabResult<ShihabUpdateCheckResult>.Ok(res, sw.ElapsedMilliseconds);
+                }
+                catch (Exception ex)
+                {
+                    sw.Stop();
+                    return ShihabResult<ShihabUpdateCheckResult>.Fail("UPDATE_CHECK_FAILED", ex.Message, sw.ElapsedMilliseconds);
+                }
+            });
+        }
+
+        public static string NormalizeSemVerString(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+            string s = raw.Trim();
+            if (s.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+            {
+                s = s.Substring(1).Trim();
+            }
+            int dashIdx = s.IndexOf('-');
+            if (dashIdx > 0)
+            {
+                s = s.Substring(0, dashIdx).Trim();
+            }
+            return s;
+        }
+
+        public static int CompareShihabSemVer(string a, string b)
+        {
+            int[] pa = ParseSemVerParts(a);
+            int[] pb = ParseSemVerParts(b);
+            for (int i = 0; i < 3; i++)
+            {
+                if (pa[i] != pb[i])
+                {
+                    return pa[i].CompareTo(pb[i]);
+                }
+            }
+            return 0;
+        }
+
+        private static int[] ParseSemVerParts(string ver)
+        {
+            int[] res = new int[] { 0, 0, 0 };
+            string clean = NormalizeSemVerString(ver);
+            if (string.IsNullOrEmpty(clean)) return res;
+            string[] parts = clean.Split('.');
+            for (int i = 0; i < Math.Min(3, parts.Length); i++)
+            {
+                int val;
+                if (int.TryParse(parts[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out val))
+                {
+                    res[i] = val;
+                }
+            }
+            return res;
+        }
+
+        private static string HttpGetSmallText(string url, int timeoutMs, CancellationToken ct)
+        {
+            if (ct.IsCancellationRequested) return string.Empty;
+
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
             req.Proxy = WebRequest.GetSystemWebProxy();
             req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            req.UserAgent = "ShihabShieldVPN/1.2";
+            req.UserAgent = "MASTER-VPN-PRO/1.4.0";
 
+            using (ct.Register(delegate { try { req.Abort(); } catch { } }))
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())
             using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
@@ -648,7 +995,7 @@ namespace ShihabShieldVpn.Services
                         req.Timeout = 8000;
                         req.ReadWriteTimeout = 8000;
                         req.Proxy = WebRequest.GetSystemWebProxy();
-                        req.UserAgent = "Mozilla/5.0 ShihabShieldVPN/1.2";
+                        req.UserAgent = "Mozilla/5.0 MASTER-VPN-PRO/1.4.0";
 
                         using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                         using (Stream stream = resp.GetResponseStream())

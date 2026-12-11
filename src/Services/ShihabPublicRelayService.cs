@@ -29,6 +29,12 @@ namespace ShihabShieldVpn.Services
             "https://bpsub.194216.xyz/vpn"
         };
 
+        private const string ShihabMonosansProxiesUrl = "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies.json";
+        private const string ShihabVakhovProxiesUrl = "https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/proxylist.json";
+
+        private static readonly object _geoVerifyLock = new object();
+        private static readonly Dictionary<string, string> _verifiedGeoIsoByIp = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
         private static readonly string[] ShihabPriorityCountryOrder = new string[]
         {
             "SG", "IN", "HK", "TH", "MY", "VN", "JP", "KR", "TW", "BD", "AE",
@@ -38,7 +44,83 @@ namespace ShihabShieldVpn.Services
 
         private readonly string _cacheFilePath;
         private readonly object _relayLock = new object();
+        private readonly object _prefetchLock = new object();
         private List<ShihabVpnServerNode> _cachedPublicRelays;
+        private ShihabVpnServerNode _prefetchedNextNode;
+        private string _prefetchedCountryCode = string.Empty;
+
+        public static void RecordVerifiedNodeGeo(string ip, string actualIso)
+        {
+            if (string.IsNullOrWhiteSpace(ip) || string.IsNullOrWhiteSpace(actualIso))
+            {
+                return;
+            }
+            string cleanIp = ip.Trim();
+            string cleanIso = actualIso.Trim().ToUpperInvariant();
+            if (cleanIso == "UK") cleanIso = "GB";
+            if (cleanIso.Length != 2 || cleanIso == "ZZ")
+            {
+                return;
+            }
+
+            lock (_geoVerifyLock)
+            {
+                _verifiedGeoIsoByIp[cleanIp] = cleanIso;
+                if (_verifiedGeoIsoByIp.Count > 512)
+                {
+                    _verifiedGeoIsoByIp.Clear();
+                    _verifiedGeoIsoByIp[cleanIp] = cleanIso;
+                }
+            }
+        }
+
+        public static bool IsNodeKnownMisgeolocated(ShihabVpnServerNode node)
+        {
+            if (node == null || string.IsNullOrWhiteSpace(node.CountryShort))
+            {
+                return false;
+            }
+
+            string claimedIso = node.CountryShort.Trim().ToUpperInvariant();
+            if (claimedIso == "UK") claimedIso = "GB";
+            if (claimedIso.Length != 2 ||
+                claimedIso == "ZZ" ||
+                claimedIso == "PV" ||
+                claimedIso == "PX" ||
+                claimedIso == "WG" ||
+                claimedIso == "OV")
+            {
+                return false;
+            }
+
+            string actualIso = null;
+            lock (_geoVerifyLock)
+            {
+                if (!string.IsNullOrWhiteSpace(node.IpAddress))
+                {
+                    _verifiedGeoIsoByIp.TryGetValue(node.IpAddress.Trim(), out actualIso);
+                }
+                if (string.IsNullOrEmpty(actualIso) && !string.IsNullOrWhiteSpace(node.BareSstpHost))
+                {
+                    _verifiedGeoIsoByIp.TryGetValue(node.BareSstpHost.Trim(), out actualIso);
+                }
+            }
+
+            if (string.IsNullOrEmpty(actualIso))
+            {
+                return false;
+            }
+
+            return !string.Equals(actualIso, claimedIso, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static void ClearVerifiedNodeGeoCache()
+        {
+            lock (_geoVerifyLock)
+            {
+                _verifiedGeoIsoByIp.Clear();
+            }
+        }
 
         public ShihabPublicRelayService(string dataDirectory)
         {
@@ -59,10 +141,18 @@ namespace ShihabShieldVpn.Services
 
         public Task<ShihabResult<List<ShihabVpnServerNode>>> RefreshShihabPublicRelaysAsync(bool probeTopLatency)
         {
-            return RefreshShihabPublicRelaysAsync(probeTopLatency, true);
+            return RefreshShihabPublicRelaysAsync(probeTopLatency, true, true);
         }
 
         public Task<ShihabResult<List<ShihabVpnServerNode>>> RefreshShihabPublicRelaysAsync(bool probeTopLatency, bool extendedCatalog)
+        {
+            return RefreshShihabPublicRelaysAsync(probeTopLatency, extendedCatalog, true);
+        }
+
+        public Task<ShihabResult<List<ShihabVpnServerNode>>> RefreshShihabPublicRelaysAsync(
+            bool probeTopLatency,
+            bool extendedCatalog,
+            bool enableProxyRelayFeeds)
         {
             return Task.Run(delegate
             {
@@ -73,6 +163,8 @@ namespace ShihabShieldVpn.Services
                 List<ShihabVpnServerNode> htmlNodes = new List<ShihabVpnServerNode>();
                 List<ShihabVpnServerNode> poolNodes = new List<ShihabVpnServerNode>();
                 List<ShihabVpnServerNode> mirrorNodes = new List<ShihabVpnServerNode>();
+                List<ShihabVpnServerNode> monosansNodes = new List<ShihabVpnServerNode>();
+                List<ShihabVpnServerNode> vakhovNodes = new List<ShihabVpnServerNode>();
                 string lastErr = "Unable to reach public relay directories.";
 
                 Task tCsv = Task.Run(delegate
@@ -136,14 +228,48 @@ namespace ShihabShieldVpn.Services
                     mirrorNodes = acc;
                 });
 
-                Task.WaitAll(new Task[] { tCsv, tHtml, tPool, tMirrors }, 14000);
+                List<Task> feedTasks = new List<Task>(6);
+                feedTasks.Add(tCsv);
+                feedTasks.Add(tHtml);
+                feedTasks.Add(tPool);
+                feedTasks.Add(tMirrors);
+
+                if (enableProxyRelayFeeds)
+                {
+                    Task tMonosans = Task.Run(delegate
+                    {
+                        string err;
+                        string raw = DownloadStringWithGzip(ShihabMonosansProxiesUrl, 8500, out err);
+                        if (!string.IsNullOrWhiteSpace(raw))
+                        {
+                            monosansNodes = CapProxyRelaysPerCountry(ShihabConfigParsers.ParseShihabMonosansProxiesJson(raw), 15);
+                        }
+                    });
+
+                    Task tVakhov = Task.Run(delegate
+                    {
+                        string err;
+                        string raw = DownloadStringWithGzip(ShihabVakhovProxiesUrl, 8500, out err);
+                        if (!string.IsNullOrWhiteSpace(raw))
+                        {
+                            vakhovNodes = CapProxyRelaysPerCountry(ShihabConfigParsers.ParseShihabVakhovProxiesJson(raw), 15);
+                        }
+                    });
+
+                    feedTasks.Add(tMonosans);
+                    feedTasks.Add(tVakhov);
+                }
+
+                Task.WaitAll(feedTasks.ToArray(), 14500);
 
                 List<ShihabVpnServerNode> merged = MergeAndBalanceShihabGlobalPoolWithMode(
                     extendedCatalog,
                     htmlNodes,
                     csvNodes,
                     mirrorNodes,
-                    poolNodes);
+                    poolNodes,
+                    monosansNodes,
+                    vakhovNodes);
 
                 if (merged.Count > 0)
                 {
@@ -175,6 +301,198 @@ namespace ShihabShieldVpn.Services
             });
         }
 
+        public static List<ShihabVpnServerNode> CapProxyRelaysPerCountry(List<ShihabVpnServerNode> rawProxies, int maxPerCountry)
+        {
+            List<ShihabVpnServerNode> result = new List<ShihabVpnServerNode>();
+            if (rawProxies == null || rawProxies.Count == 0 || maxPerCountry <= 0)
+            {
+                return result;
+            }
+
+            Dictionary<string, List<ShihabVpnServerNode>> byCountry = new Dictionary<string, List<ShihabVpnServerNode>>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < rawProxies.Count; i++)
+            {
+                ShihabVpnServerNode n = rawProxies[i];
+                if (n == null || string.IsNullOrWhiteSpace(n.CountryShort)) continue;
+                string cc = n.CountryShort.Trim().ToUpperInvariant();
+                if (cc == "UK") cc = "GB";
+                List<ShihabVpnServerNode> bucket;
+                if (!byCountry.TryGetValue(cc, out bucket))
+                {
+                    bucket = new List<ShihabVpnServerNode>();
+                    byCountry[cc] = bucket;
+                }
+                bucket.Add(n);
+            }
+
+            foreach (KeyValuePair<string, List<ShihabVpnServerNode>> kv in byCountry)
+            {
+                List<ShihabVpnServerNode> list = kv.Value;
+                list.Sort(delegate(ShihabVpnServerNode a, ShihabVpnServerNode b)
+                {
+                    int aSocks = a.Protocol == ShihabVpnProtocol.Socks5SystemProxy ? 1 : 0;
+                    int bSocks = b.Protocol == ShihabVpnProtocol.Socks5SystemProxy ? 1 : 0;
+                    if (aSocks != bSocks) return bSocks.CompareTo(aSocks);
+                    int ap = a.PingMs > 0 ? a.PingMs : 500;
+                    int bp = b.PingMs > 0 ? b.PingMs : 500;
+                    return ap.CompareTo(bp);
+                });
+
+                int take = Math.Min(list.Count, maxPerCountry);
+                for (int i = 0; i < take; i++)
+                {
+                    result.Add(list[i]);
+                }
+            }
+
+            return result;
+        }
+
+        public Task<ShihabVpnServerNode> PrefetchNextCandidateAsync(
+            ShihabAppConfig cfg,
+            IReadOnlyList<ShihabVpnServerNode> publicRelays,
+            string activeCountryCode,
+            string excludeHost)
+        {
+            return Task.Run(delegate
+            {
+                if (publicRelays == null || publicRelays.Count == 0)
+                {
+                    return (ShihabVpnServerNode)null;
+                }
+
+                string cc = string.IsNullOrWhiteSpace(activeCountryCode) ? "AUTO" : activeCountryCode.Trim().ToUpperInvariant();
+                if (cc == "UK") cc = "GB";
+
+                List<ShihabVpnServerNode> candidates = new List<ShihabVpnServerNode>();
+                for (int i = 0; i < publicRelays.Count; i++)
+                {
+                    ShihabVpnServerNode n = publicRelays[i];
+                    if (n == null) continue;
+                    if (cc != "AUTO" && !string.Equals(n.CountryShort, cc, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!string.IsNullOrWhiteSpace(excludeHost) &&
+                        string.Equals(n.BareSstpHost, excludeHost.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    if (IsNodeKnownMisgeolocated(n)) continue;
+                    candidates.Add(n);
+                }
+
+                if (candidates.Count == 0)
+                {
+                    return (ShihabVpnServerNode)null;
+                }
+
+                SortShihabRelays(candidates);
+                List<ShihabVpnServerNode> ordered = OrderCandidatesForShihabRotation(candidates, cfg, cc);
+
+                int probeLimit = Math.Min(4, ordered.Count);
+                for (int i = 0; i < probeLimit; i++)
+                {
+                    ShihabVpnServerNode cand = ordered[i];
+                    if (cand == null) continue;
+
+                    if (cand.Protocol == ShihabVpnProtocol.Socks5SystemProxy)
+                    {
+                        int rtt;
+                        int p = cand.Port > 0 ? cand.Port : 1080;
+                        if (ShihabLocalAuthProxyBridge.ProbeSocks5Upstream(cand.BareSstpHost, p, 1400, out rtt))
+                        {
+                            cand.PingMs = rtt > 0 ? rtt : cand.PingMs;
+                            cand.WasProbed = true;
+                            cand.IsLocallyProbed = true;
+                            cand.IsTcp443Reachable = true;
+                            lock (_prefetchLock)
+                            {
+                                _prefetchedNextNode = cand;
+                                _prefetchedCountryCode = cc;
+                            }
+                            return cand;
+                        }
+                    }
+                    else if (cand.Protocol == ShihabVpnProtocol.HttpSystemProxy)
+                    {
+                        int rtt;
+                        int p = cand.Port > 0 ? cand.Port : 8080;
+                        if (ProbeSingleTcpPort(cand.BareSstpHost, p, 1200, out rtt))
+                        {
+                            cand.PingMs = rtt > 0 ? rtt : cand.PingMs;
+                            cand.WasProbed = true;
+                            cand.IsLocallyProbed = true;
+                            cand.IsTcp443Reachable = true;
+                            lock (_prefetchLock)
+                            {
+                                _prefetchedNextNode = cand;
+                                _prefetchedCountryCode = cc;
+                            }
+                            return cand;
+                        }
+                    }
+                    else
+                    {
+                        int vPort;
+                        int rtt;
+                        if (ShihabVpnEngine.VerifyShihabSstpNodeDirectIp(cand, 1300, CancellationToken.None, out vPort, out rtt))
+                        {
+                            cand.Port = vPort;
+                            if (rtt > 0) cand.PingMs = rtt;
+                            cand.WasProbed = true;
+                            cand.IsLocallyProbed = true;
+                            cand.IsTcp443Reachable = true;
+                            cand.IsSstpVerified = true;
+                            lock (_prefetchLock)
+                            {
+                                _prefetchedNextNode = cand;
+                                _prefetchedCountryCode = cc;
+                            }
+                            return cand;
+                        }
+                    }
+                }
+
+                return (ShihabVpnServerNode)null;
+            });
+        }
+
+        public ShihabVpnServerNode TryTakePrefetchedCandidate(string countryCode, string excludeHost)
+        {
+            string cc = string.IsNullOrWhiteSpace(countryCode) ? "AUTO" : countryCode.Trim().ToUpperInvariant();
+            if (cc == "UK") cc = "GB";
+
+            lock (_prefetchLock)
+            {
+                if (_prefetchedNextNode == null)
+                {
+                    return null;
+                }
+
+                bool countryMatch = string.Equals(_prefetchedCountryCode, cc, StringComparison.OrdinalIgnoreCase) ||
+                                    (cc != "AUTO" && string.Equals(_prefetchedNextNode.CountryShort, cc, StringComparison.OrdinalIgnoreCase));
+                if (!countryMatch)
+                {
+                    return null;
+                }
+
+                if (!string.IsNullOrWhiteSpace(excludeHost) &&
+                    string.Equals(_prefetchedNextNode.BareSstpHost, excludeHost.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+
+                if (IsNodeKnownMisgeolocated(_prefetchedNextNode))
+                {
+                    _prefetchedNextNode = null;
+                    return null;
+                }
+
+                ShihabVpnServerNode hit = _prefetchedNextNode;
+                _prefetchedNextNode = null;
+                _prefetchedCountryCode = string.Empty;
+                return hit;
+            }
+        }
+
         private static string DownloadStringWithGzip(string url, int timeoutMs, out string errorOut)
         {
             errorOut = string.Empty;
@@ -182,7 +500,7 @@ namespace ShihabShieldVpn.Services
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
-                req.UserAgent = "ShihabShieldVPN/1.2 (Windows; OpenSource)";
+                req.UserAgent = "MASTER-VPN-PRO/1.4.0 (Windows; OpenSource)";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
                 req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
@@ -228,8 +546,11 @@ namespace ShihabShieldVpn.Services
                         string bare = n.BareSstpHost;
                         if (string.IsNullOrEmpty(bare)) continue;
 
-                        int port = n.Port > 0 ? n.Port : 443;
-                        string key = bare.ToLowerInvariant() + ":" + port;
+                        int defaultP = n.Protocol == ShihabVpnProtocol.Socks5SystemProxy
+                            ? 1080
+                            : (n.Protocol == ShihabVpnProtocol.HttpSystemProxy ? 8080 : 443);
+                        int port = n.Port > 0 ? n.Port : defaultP;
+                        string key = bare.ToLowerInvariant() + ":" + port + ":" + ((int)n.Protocol);
 
                         ShihabVpnServerNode existing;
                         if (!byEndpoint.TryGetValue(key, out existing))
@@ -264,7 +585,7 @@ namespace ShihabShieldVpn.Services
             Dictionary<string, List<ShihabVpnServerNode>> byCountry = new Dictionary<string, List<ShihabVpnServerNode>>(StringComparer.OrdinalIgnoreCase);
             foreach (ShihabVpnServerNode node in byEndpoint.Values)
             {
-                string cc = string.IsNullOrWhiteSpace(node.CountryShort) ? "GL" : node.CountryShort.Trim().ToUpperInvariant();
+                string cc = string.IsNullOrWhiteSpace(node.CountryShort) ? "ZZ" : node.CountryShort.Trim().ToUpperInvariant();
                 List<ShihabVpnServerNode> bucket;
                 if (!byCountry.TryGetValue(cc, out bucket))
                 {
@@ -277,8 +598,23 @@ namespace ShihabShieldVpn.Services
             List<ShihabVpnServerNode> balanced = new List<ShihabVpnServerNode>();
             foreach (KeyValuePair<string, List<ShihabVpnServerNode>> kv in byCountry)
             {
-                List<ShihabVpnServerNode> list = kv.Value;
-                SortShihabRelays(list);
+                List<ShihabVpnServerNode> vpnList = new List<ShihabVpnServerNode>();
+                List<ShihabVpnServerNode> proxyList = new List<ShihabVpnServerNode>();
+                for (int i = 0; i < kv.Value.Count; i++)
+                {
+                    ShihabVpnServerNode item = kv.Value[i];
+                    if (item.Protocol == ShihabVpnProtocol.HttpSystemProxy || item.Protocol == ShihabVpnProtocol.Socks5SystemProxy)
+                    {
+                        proxyList.Add(item);
+                    }
+                    else
+                    {
+                        vpnList.Add(item);
+                    }
+                }
+
+                SortShihabRelays(vpnList);
+                SortShihabRelays(proxyList);
 
                 bool isMegaHub = kv.Key == "JP" || kv.Key == "KR" || kv.Key == "RU";
                 int cap;
@@ -291,10 +627,16 @@ namespace ShihabShieldVpn.Services
                     cap = isMegaHub ? 35 : 45;
                 }
 
-                int take = Math.Min(list.Count, cap);
-                for (int i = 0; i < take; i++)
+                int takeVpn = Math.Min(vpnList.Count, cap);
+                for (int i = 0; i < takeVpn; i++)
                 {
-                    balanced.Add(list[i]);
+                    balanced.Add(vpnList[i]);
+                }
+
+                int takeProxy = Math.Min(proxyList.Count, 15);
+                for (int i = 0; i < takeProxy; i++)
+                {
+                    balanced.Add(proxyList[i]);
                 }
             }
 
@@ -326,6 +668,9 @@ namespace ShihabShieldVpn.Services
                         sum.TotalServers = 0;
                         sum.VerifiedTcpServers = 0;
                         sum.StreamingCapableCount = 0;
+                        sum.StreamingNodeCount = 0;
+                        sum.IsStreamingReady = false;
+                        sum.HasStreamingHubMeta = ShihabConfigParsers.HasShihabStreamingBadge(cc);
                         sum.OpenVpnProfileCount = 0;
                         sum.BestPingMs = 999;
                         sum.BestSpeedMbps = 0.0;
@@ -338,9 +683,11 @@ namespace ShihabShieldVpn.Services
                     {
                         sum.VerifiedTcpServers++;
                     }
-                    if (n.SpeedMbps >= 20.0)
+                    if (n.IsStreamingReady)
                     {
                         sum.StreamingCapableCount++;
+                        sum.StreamingNodeCount++;
+                        sum.IsStreamingReady = true;
                     }
                     if (!string.IsNullOrWhiteSpace(n.OpenVpnConfigBase64))
                     {
@@ -477,18 +824,31 @@ namespace ShihabShieldVpn.Services
                 return copy;
             }
 
+            List<ShihabVpnServerNode> cleanPool = new List<ShihabVpnServerNode>(sortedCandidates.Count);
+            List<ShihabVpnServerNode> misgeoDemoted = new List<ShihabVpnServerNode>();
+
             for (int i = 0; i < sortedCandidates.Count; i++)
             {
-                if (sortedCandidates[i] != null)
+                ShihabVpnServerNode item = sortedCandidates[i];
+                if (item == null) continue;
+                if (IsNodeKnownMisgeolocated(item))
                 {
-                    copy.Add(sortedCandidates[i]);
+                    misgeoDemoted.Add(item);
+                }
+                else
+                {
+                    cleanPool.Add(item);
                 }
             }
 
-            if (cfg == null || cfg.RecentHostsByCountry == null || copy.Count <= 1)
+            if (cfg == null || cfg.RecentHostsByCountry == null || cleanPool.Count <= 1)
             {
+                copy.AddRange(cleanPool);
+                copy.AddRange(misgeoDemoted);
                 return copy;
             }
+
+            copy = cleanPool;
 
             string cc = string.IsNullOrWhiteSpace(countryShort) ? "AUTO" : countryShort.Trim().ToUpperInvariant();
             if (cc == "UK") cc = "GB";
@@ -496,6 +856,7 @@ namespace ShihabShieldVpn.Services
             List<string> recent;
             if (!cfg.RecentHostsByCountry.TryGetValue(cc, out recent) || recent == null || recent.Count == 0)
             {
+                copy.AddRange(misgeoDemoted);
                 return copy;
             }
 
@@ -513,6 +874,7 @@ namespace ShihabShieldVpn.Services
                         break;
                     }
                 }
+                copy.AddRange(misgeoDemoted);
                 return copy;
             }
 
@@ -575,13 +937,14 @@ namespace ShihabShieldVpn.Services
             fastVisitedVerified.Sort(oldestVisitedFirst);
             slowVisitedVerified.Sort(oldestVisitedFirst);
 
-            List<ShihabVpnServerNode> ordered = new List<ShihabVpnServerNode>(copy.Count);
+            List<ShihabVpnServerNode> ordered = new List<ShihabVpnServerNode>(copy.Count + misgeoDemoted.Count);
             ordered.AddRange(fastFreshVerified);
             ordered.AddRange(fastVisitedVerified);
             ordered.AddRange(slowFreshVerified);
             ordered.AddRange(slowVisitedVerified);
             ordered.AddRange(freshOther);
             ordered.AddRange(visitedOther);
+            ordered.AddRange(misgeoDemoted);
             return ordered;
         }
 
@@ -672,7 +1035,7 @@ namespace ShihabShieldVpn.Services
             {
                 ShihabVpnServerNode n = selected[i];
                 if (n == null || !n.IsTcp443Reachable) continue;
-                string cc = string.IsNullOrWhiteSpace(n.CountryShort) ? "GL" : n.CountryShort.Trim().ToUpperInvariant();
+                string cc = string.IsNullOrWhiteSpace(n.CountryShort) ? "ZZ" : n.CountryShort.Trim().ToUpperInvariant();
                 ShihabVpnServerNode cur;
                 if (!bestPerCountry.TryGetValue(cc, out cur) || n.PingMs < cur.PingMs)
                 {
@@ -718,7 +1081,10 @@ namespace ShihabShieldVpn.Services
         public static int MeasureCleanIdleGatewayRttMs(ShihabVpnServerNode node, int timeoutMs)
         {
             if (node == null) return -1;
-            int port = node.Port > 0 ? node.Port : 443;
+            int defaultP = node.Protocol == ShihabVpnProtocol.Socks5SystemProxy
+                ? 1080
+                : (node.Protocol == ShihabVpnProtocol.HttpSystemProxy ? 8080 : 443);
+            int port = node.Port > 0 ? node.Port : defaultP;
             IPAddress ipAddr;
             if (!TryResolveEndpointIpOutsideTimer(node.IpAddress, node.BareSstpHost, out ipAddr) || ipAddr == null)
             {
@@ -862,7 +1228,10 @@ namespace ShihabShieldVpn.Services
                 return false;
             }
 
-            int port = node.Port > 0 ? node.Port : 443;
+            int defaultP = node.Protocol == ShihabVpnProtocol.Socks5SystemProxy
+                ? 1080
+                : (node.Protocol == ShihabVpnProtocol.HttpSystemProxy ? 8080 : 443);
+            int port = node.Port > 0 ? node.Port : defaultP;
             IPAddress ipAddr;
             if (!TryResolveEndpointIpOutsideTimer(node.IpAddress, node.BareSstpHost, out ipAddr))
             {
@@ -1051,18 +1420,28 @@ namespace ShihabShieldVpn.Services
         private static int GetShihabNodeReachTier(ShihabVpnServerNode n)
         {
             if (n == null) return -1;
+            bool isProxyRelay = n.Protocol == ShihabVpnProtocol.HttpSystemProxy ||
+                                n.Protocol == ShihabVpnProtocol.Socks5SystemProxy;
+            if (isProxyRelay)
+            {
+                if (n.IsLocallyProbed)
+                {
+                    return n.IsTcp443Reachable ? 2 : 0;
+                }
+                return n.IsTcp443Reachable ? 1 : 0;
+            }
             if (n.IsLocallyProbed)
             {
-                if (n.IsSstpVerified) return 4;
-                if (n.IsTcp443Reachable) return 3;
+                if (n.IsSstpVerified) return 5;
+                if (n.IsTcp443Reachable) return 4;
                 return 0;
             }
-            if (n.IsSstpVerified) return 3;
+            if (n.IsSstpVerified) return 4;
             if (n.WasProbed)
             {
-                return n.IsTcp443Reachable ? 2 : 0;
+                return n.IsTcp443Reachable ? 3 : 0;
             }
-            return 1;
+            return 2;
         }
 
         private static int CompareShihabNodes(ShihabVpnServerNode a, ShihabVpnServerNode b)
@@ -1097,7 +1476,7 @@ namespace ShihabShieldVpn.Services
         private static void NormalizeSingleRelayMetadata(ShihabVpnServerNode n)
         {
             if (n == null) return;
-            string cc = string.IsNullOrWhiteSpace(n.CountryShort) ? "GL" : n.CountryShort.Trim().ToUpperInvariant();
+            string cc = string.IsNullOrWhiteSpace(n.CountryShort) ? "ZZ" : n.CountryShort.Trim().ToUpperInvariant();
             if (cc == "UK") cc = "GB";
             n.CountryShort = cc;
             if (string.IsNullOrWhiteSpace(n.CityName) || n.CityName == "Ashburn")
